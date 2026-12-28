@@ -4,7 +4,7 @@ All notable changes to conch are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-28
 
 ### Added
 - Initial public release of **conch**, an AI-native reverse shell handler written
@@ -32,8 +32,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Reverse-shell payload generator (`conch payloads`) for Unix (bash, sh, nc,
   ncat, socat, python3, perl, php, ruby, node, busybox, curl) and Windows
   (PowerShell, PowerShell base64, ncat, nc).
-- Unit tests for every module plus a loopback end-to-end CLI/MCP test suite,
-  GitHub Actions CI (rustfmt, clippy, tests, release build) and a tag-triggered
-  release workflow.
+- Unit tests for every module plus a loopback end-to-end CLI/MCP test suite
+  (`tests/cli_e2e.rs`) and GitHub Actions CI (rustfmt, clippy, tests, release
+  build, release-binary smoke test).
+- Prebuilt v0.1.0 binaries for macOS (arm64, amd64) and Linux (amd64, arm64,
+  static musl) with SHA-256 checksums on the GitHub release.
+- Visual identity shared with github.com/giuskywalkerxyz (brand assets in
+  `docs/brand/`, architecture diagrams in `docs/diagrams/`).
 
-[Unreleased]: https://github.com/giuskywalkerxyz/conch
+[0.1.0]: https://github.com/giuskywalkerxyz/conch/releases/tag/v0.1.0

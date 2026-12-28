@@ -11,7 +11,7 @@
 [![CI](https://github.com/giuskywalkerxyz/conch/actions/workflows/ci.yml/badge.svg?branch=main&style=flat-square)](https://github.com/giuskywalkerxyz/conch/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/release-v0.1.0-05090b?style=flat-square&logo=github&logoColor=ff4a5f)](https://github.com/giuskywalkerxyz/conch/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-05090b?style=flat-square&logo=opensourceinitiative&logoColor=3ddc84)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.80%2B-05090b?style=flat-square&logo=rust&logoColor=ff4a5f)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/rust-1.85%2B-05090b?style=flat-square&logo=rust&logoColor=ff4a5f)](https://www.rust-lang.org/)
 [![MCP](https://img.shields.io/badge/MCP-10%20tools-05090b?style=flat-square&logo=modelcontextprotocol&logoColor=8ff5df)](#mcp-tools)
 [![Website](https://img.shields.io/badge/giullianoamaral.com-05090b?style=flat-square&logo=googlechrome&logoColor=3ddc84)](https://giullianoamaral.com)
 
@@ -37,6 +37,8 @@ root@giuskywalker:~# conch analyze s1
              → find . -exec /bin/sh -p \; -quit
 ```
 
+*(illustrative output — run `conch` against your own lab host for real results)*
+
 ---
 
 ## Why conch
@@ -51,12 +53,14 @@ root@giuskywalker:~# conch analyze s1
   base64 upload/download, per-session transcripts and log files.
 - **Scriptable by design.** Every handler action is a newline-delimited JSON request on
   `127.0.0.1:31337`. The CLI and the MCP server are two clients of the same API.
-- **One fast binary, written in Rust.** No Python runtime on the operator side, async tokio I/O, no
-  external tools needed on the target for capture or file transfer.
+- **One fast binary, written in Rust.** No Python runtime on the operator side, async tokio I/O.
+  Command capture needs only a POSIX `/bin/sh` on the target; file transfer uses the target's
+  `base64` (or `openssl base64`).
 
 ## Install
 
-Requires **Rust 1.80+** (edition 2021) when building from source; no cgo, no runtime dependencies.
+Requires **Rust 1.85+** (edition 2021; the locked dependency graph declares `rust-version = "1.85"`) when
+building from source; no cgo, no runtime dependencies.
 
 ```bash
 # from source
@@ -97,7 +101,7 @@ conch payloads --host 10.10.14.5 --port 4444 --os unix  # filtered
 **3 · Drive it from the CLI.**
 
 ```bash
-conch ls                          # sessions: id, user@host, os, pty, cwd
+conch ls                          # sessions: id, os, user, host, shell (pty*), peer, commands, last seen
 conch run s1 'id'                 # captured output
 conch attach s1                   # raw interactive shell · Ctrl-] detaches
 conch upload s1 ./linpeas.sh /tmp/linpeas.sh

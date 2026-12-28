@@ -2523,7 +2523,7 @@ pub fn render_enum_human(report: &EnumReport) -> String {
         }
     ));
     out.push_str(&format!(
-        "  groups     : docker={} lxd={} disk={} pkexec={}\n",
+        "  in groups  : docker={} lxd={} disk={} pkexec={}\n",
         yesno(s.docker_group),
         yesno(s.lxd_group),
         yesno(s.disk_group),
