@@ -1,0 +1,31 @@
+[package]
+name = "conch"
+version = "0.1.0"
+edition = "2021"
+description = "AI-native reverse shell handler — a Rust shell handler with a privilege-escalation copilot over MCP"
+license = "MIT"
+repository = "https://github.com/giuskywalkerxyz/conch"
+readme = "README.md"
+keywords = ["security", "reverse-shell", "mcp", "privilege-escalation", "pentest"]
+categories = ["command-line-utilities", "network-programming"]
+
+[[bin]]
+name = "conch"
+path = "src/main.rs"
+
+[lib]
+name = "conch"
+path = "src/lib.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "sync", "time", "signal", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.29"
+base64 = "0.22"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

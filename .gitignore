@@ -1,0 +1,15 @@
+# build output
+/target/
+/bin/
+/dist/
+*.exe
+*.pdb
+
+# runtime artifacts
+conch-logs/
+*.log
+
+# editors / OS
+.DS_Store
+.idea/
+.vscode/
