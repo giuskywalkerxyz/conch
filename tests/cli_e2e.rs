@@ -7,6 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::mpsc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -298,6 +299,7 @@ fn payloads_work_without_a_handler() {
 
 #[test]
 fn cli_end_to_end_against_a_live_handler() {
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
     let lab = Lab::start();
     let ctrl = lab.ctrl.as_str();
     let dir = TempDir::new("files");
@@ -491,6 +493,10 @@ fn cli_fails_cleanly_when_the_handler_is_not_running() {
     assert_eq!(o.status.code(), Some(1));
 }
 
+/// The two heavy tests each drive a full privesc enumeration; run them one at a time so a
+/// 2-core CI runner is not CPU-starved into timeouts.
+static HEAVY: Mutex<()> = Mutex::new(());
+
 /// Minimal stdio MCP client for the integration test (bounded wait on every response).
 struct Mcp {
     _child: KillOnDrop,
@@ -544,8 +550,8 @@ impl Mcp {
         self.stdin.flush().expect("flush mcp");
         let resp = self
             .rx
-            .recv_timeout(Duration::from_secs(120))
-            .expect("MCP response within 120 s");
+            .recv_timeout(Duration::from_secs(300))
+            .expect("MCP response within 300 s");
         serde_json::from_str(&resp).expect("MCP response is JSON")
     }
 
@@ -564,6 +570,7 @@ impl Mcp {
 
 #[test]
 fn mcp_stdio_end_to_end_against_a_live_handler() {
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
     let lab = Lab::start();
     let mut mcp = Mcp::spawn(&lab.ctrl);
 
