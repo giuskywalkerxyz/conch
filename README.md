@@ -45,6 +45,10 @@ root@giuskywalker:~# conch analyze s1
 
 *(illustrative output — run `conch` against your own lab host for real results)*
 
+<p align="center">
+  <img src="docs/demo/conch-demo.gif" alt="conch catching a reverse shell in a split terminal and upgrading it to a full TTY" width="100%">
+</p>
+
 ---
 
 ## Why conch
