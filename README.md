@@ -1,17 +1,21 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/conch-banner-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/brand/conch-banner-light.png">
-    <img src="docs/brand/conch-banner-dark.png" alt="conch — AI-native reverse shell handler" width="100%">
-  </picture>
+  <a href="https://github.com/giuskywalkerxyz/conch">
+    <img src="docs/brand/conch-banner.png" alt="root@giuskywalker — conch · AI-native reverse shell handler" width="100%">
+  </a>
 </p>
 
 # conch
 
 **AI-native reverse shell handler — a Rust shell handler with a privilege-escalation copilot over MCP.**
 
-[![CI](https://github.com/giuskywalkerxyz/conch/actions/workflows/ci.yml/badge.svg)](https://github.com/giuskywalkerxyz/conch/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/giuskywalkerxyz/conch/actions/workflows/ci.yml/badge.svg?branch=main&style=flat-square)](https://github.com/giuskywalkerxyz/conch/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/release-v0.1.0-05090b?style=flat-square&logo=github&logoColor=ff4a5f)](https://github.com/giuskywalkerxyz/conch/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-05090b?style=flat-square&logo=opensourceinitiative&logoColor=3ddc84)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.80%2B-05090b?style=flat-square&logo=rust&logoColor=ff4a5f)](https://www.rust-lang.org/)
+[![MCP](https://img.shields.io/badge/MCP-10%20tools-05090b?style=flat-square&logo=modelcontextprotocol&logoColor=8ff5df)](#mcp-tools)
+[![Website](https://img.shields.io/badge/giullianoamaral.com-05090b?style=flat-square&logo=googlechrome&logoColor=3ddc84)](https://giullianoamaral.com)
+
+<img src="docs/brand/saber.svg" alt="" width="100%">
 
 `conch` catches reverse shells, keeps them organized, and hands an AI client a structured view of the
 target so it can help you escalate. It listens on one or more TCP ports, probes every shell, upgrades
@@ -19,14 +23,14 @@ Unix shells to a PTY, captures commands and transcripts, moves files, and expose
 On top of that API sits **`conch mcp`**: a Model Context Protocol server whose tools enumerate a
 host and rank privilege-escalation paths — with evidence, a suggested command and a confidence level.
 
-```
-$ conch enum s1
+```console
+root@giuskywalker:~# conch enum s1
   user        www-data (uid=33)
   kernel      5.15.0-91-generic
   sudo        (ALL) NOPASSWD: /usr/bin/vim
   suid        /usr/bin/find, /usr/bin/passwd, ...
   candidates  1 high · 2 medium · 1 low
-$ conch analyze s1
+root@giuskywalker:~# conch analyze s1
   #1  HIGH    sudo   sudo vim is NOPASSWD
              → sudo vim -c ':!/bin/sh'
   #2  HIGH    suid   /usr/bin/find has SUID
@@ -285,6 +289,21 @@ src/payloads.rs    reverse-shell one-liner generator
 src/util.rs        timestamps, nonces
 src/version.rs     name + version
 ```
+
+## Brand & assets
+
+`conch` wears the **giuskywalkerxyz** visual identity — near-black canvas, red blade, falling green
+code, teal HUD, JetBrains Mono + Inter and the `root@giuskywalker:~#` prompt. The spiral mark, lockups,
+README banner, social card, palette and type live in [`docs/brand/`](docs/brand/); start with the
+one-page [brand sheet](docs/brand/conch-brand-sheet.png) and the usage notes in
+[`docs/brand/README.md`](docs/brand/README.md). Architecture diagrams are in
+[`docs/diagrams/`](docs/diagrams/).
+
+<p align="center">
+  <a href="docs/brand/conch-brand-sheet.png"><img src="docs/brand/conch-brand-sheet.png" alt="conch brand sheet — mark, palette, typography and voice" width="100%"></a>
+</p>
+
+---
 
 ## Authorized-use notice
 
