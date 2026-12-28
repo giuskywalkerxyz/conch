@@ -56,8 +56,10 @@ pub const PROBE_COMMAND: &str = "echo __CONCH_PROBE__; uname -s 2>/dev/null; who
 const PROBE_WAIT: Duration = Duration::from_millis(3000);
 /// Idle gap after which probe output is considered complete.
 const PROBE_IDLE: Duration = Duration::from_millis(450);
-/// Best-effort Unix PTY upgrade: python3 -> python -> script (util-linux) -> script (BSD) -> true.
-pub const UPGRADE_COMMAND: &str = "python3 -c 'import pty;pty.spawn(\"/bin/sh\")' 2>/dev/null || python -c 'import pty;pty.spawn(\"/bin/sh\")' 2>/dev/null || script -qc /bin/sh /dev/null 2>/dev/null || script -q /dev/null /bin/sh 2>/dev/null || true";
+/// Best-effort Unix PTY upgrade. Prefers an interactive `/bin/bash` (job control, readline
+/// tab-completion, full-screen apps) and falls back to `/bin/sh`: python3 -> python -> `script`
+/// for bash, then the same chain for sh, then `true` so a shell without any of them is left as-is.
+pub const UPGRADE_COMMAND: &str = "python3 -c 'import pty;pty.spawn(\"/bin/bash\")' 2>/dev/null || python -c 'import pty;pty.spawn(\"/bin/bash\")' 2>/dev/null || script -qc /bin/bash /dev/null 2>/dev/null || python3 -c 'import pty;pty.spawn(\"/bin/sh\")' 2>/dev/null || python -c 'import pty;pty.spawn(\"/bin/sh\")' 2>/dev/null || script -qc /bin/sh /dev/null 2>/dev/null || script -q /dev/null /bin/sh 2>/dev/null || true";
 const UPGRADE_SETTLE_IDLE: Duration = Duration::from_millis(250);
 const UPGRADE_SETTLE_MAX: Duration = Duration::from_millis(1000);
 const TTY_CHECK_TIMEOUT_MS: u64 = 4000;
@@ -95,6 +97,33 @@ fn effective_timeout_ms(requested: Option<u64>) -> u64 {
     requested
         .unwrap_or(DEFAULT_RUN_TIMEOUT_MS)
         .clamp(MIN_RUN_TIMEOUT_MS, MAX_RUN_TIMEOUT_MS)
+}
+
+/// Keep only characters valid in a `TERM` value (`xterm-256color`, `screen.xterm`, ...), so a
+/// forwarded `TERM` can never carry shell metacharacters. Returns `None` for an empty result.
+fn sanitize_term(term: &str) -> Option<String> {
+    let cleaned: String = term
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        .take(64)
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// Build the shell line that applies a terminal size to a remote PTY: `stty rows R cols C`
+/// (errors suppressed), optionally preceded by `export TERM=<sanitized>`. `rows`/`cols` are
+/// integers and `term` is sanitized, so the line carries no attacker-controlled shell syntax.
+fn resize_command(rows: u16, cols: u16, term: Option<&str>) -> String {
+    let rows = rows.max(1);
+    let cols = cols.max(1);
+    let mut cmd = String::new();
+    if let Some(t) = term.and_then(sanitize_term) {
+        cmd.push_str("export TERM=");
+        cmd.push_str(&t);
+        cmd.push_str("; ");
+    }
+    cmd.push_str(&format!("stty rows {rows} cols {cols} 2>/dev/null"));
+    cmd
 }
 
 /// Quote a string for a POSIX shell using single quotes.
@@ -1039,6 +1068,32 @@ impl HandlerState {
                 }
                 None => ControlResponse::err(format!("unknown session: {session}")),
             },
+            ControlRequest::Resize {
+                session,
+                rows,
+                cols,
+                term,
+            } => match self.get(&session) {
+                Some(sess) => {
+                    let info = sess.info();
+                    // Only an upgraded PTY has a line discipline to size; on a basic shell the
+                    // `stty` line would just echo as noise, so treat it as a no-op.
+                    if !(info.tty || info.shell == "pty") {
+                        ControlResponse::ok(json!({
+                            "session": sess.id(), "applied": false, "reason": "not a pty session",
+                        }))
+                    } else {
+                        let line = format!("{}\n", resize_command(rows, cols, term.as_deref()));
+                        match sess.write_bytes(line.as_bytes()).await {
+                            Ok(()) => ControlResponse::ok(json!({
+                                "session": sess.id(), "applied": true, "rows": rows, "cols": cols,
+                            })),
+                            Err(e) => ControlResponse::err(e),
+                        }
+                    }
+                }
+                None => ControlResponse::err(format!("unknown session: {session}")),
+            },
             // `Attach` needs the connection itself; handled in `handle_control_conn`.
             ControlRequest::Attach { session } => {
                 ControlResponse::err(format!("attach is handled per connection ({session})"))
@@ -1629,6 +1684,58 @@ mod tests {
         assert_eq!(single_quote("/tmp/a b"), "'/tmp/a b'");
         assert_eq!(single_quote("it's"), "'it'\\''s'");
         assert_eq!(single_quote(""), "''");
+    }
+
+    #[test]
+    fn upgrade_command_prefers_bash_then_falls_back_to_sh() {
+        // bash variants must come before any sh variant so the operator gets bash when possible.
+        let bash = UPGRADE_COMMAND
+            .find("/bin/bash")
+            .expect("bash attempt present");
+        let sh = UPGRADE_COMMAND
+            .find("/bin/sh")
+            .expect("sh fallback present");
+        assert!(bash < sh, "bash upgrade must be tried before sh");
+        assert!(UPGRADE_COMMAND.contains("pty.spawn(\"/bin/bash\")"));
+        assert!(UPGRADE_COMMAND.trim_end().ends_with("|| true"));
+    }
+
+    #[test]
+    fn term_sanitization_strips_shell_metacharacters() {
+        assert_eq!(
+            sanitize_term("xterm-256color").as_deref(),
+            Some("xterm-256color")
+        );
+        assert_eq!(
+            sanitize_term("screen.xterm:1").as_deref(),
+            Some("screen.xterm:1")
+        );
+        // Injection attempts are reduced to the safe characters only.
+        assert_eq!(sanitize_term("x; rm -rf /").as_deref(), Some("xrm-rf"));
+        assert_eq!(sanitize_term("`id`").as_deref(), Some("id"));
+        assert_eq!(sanitize_term("$(id)").as_deref(), Some("id"));
+        assert_eq!(sanitize_term("   "), None);
+        assert_eq!(sanitize_term(""), None);
+        assert_eq!(sanitize_term(&"a".repeat(200)).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn resize_command_is_injection_safe_and_well_formed() {
+        assert_eq!(
+            resize_command(40, 120, None),
+            "stty rows 40 cols 120 2>/dev/null"
+        );
+        assert_eq!(
+            resize_command(50, 200, Some("xterm-256color")),
+            "export TERM=xterm-256color; stty rows 50 cols 200 2>/dev/null"
+        );
+        // Zero is clamped up to a valid dimension.
+        assert_eq!(resize_command(0, 0, None), "stty rows 1 cols 1 2>/dev/null");
+        // A hostile TERM cannot inject: only the sanitized token survives, integers stay integers.
+        let cmd = resize_command(24, 80, Some("x; reboot #"));
+        assert_eq!(cmd, "export TERM=xreboot; stty rows 24 cols 80 2>/dev/null");
+        assert!(!cmd.contains(';') || cmd.matches(';').count() == 1);
+        assert!(!cmd.contains("reboot #"));
     }
 
     #[test]

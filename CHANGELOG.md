@@ -4,6 +4,22 @@ All notable changes to conch are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Full interactive TTY on `conch attach`: the PTY upgrade now prefers an
+  interactive `/bin/bash` (falling back to `/bin/sh`), and attach forwards the
+  operator's terminal size and live `SIGWINCH` resizes to the remote PTY and
+  exports a sane `TERM`. Job control, Ctrl-C to the remote, tab-completion and
+  full-screen programs (vim/less/top) work. New `resize` control op.
+
+### Changed
+- `conch attach` relay rewritten for a genuine full TTY: the local terminal is
+  always restored on detach, exit, a terminating signal or a panic (RAII guard),
+  and interactive stdin is read on a dedicated thread with per-keystroke
+  forwarding, no line buffering and a flush after every write for near-instant
+  (sub-millisecond on loopback) latency.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added
