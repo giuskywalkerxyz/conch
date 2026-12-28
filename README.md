@@ -296,12 +296,15 @@ src/version.rs     name + version
 
 ## Brand & assets
 
-`conch` wears the **giuskywalkerxyz** visual identity — near-black canvas, red blade, falling green
-code, teal HUD, JetBrains Mono + Inter and the `root@giuskywalker:~#` prompt. The spiral mark, lockups,
-README banner, social card, palette and type live in [`docs/brand/`](docs/brand/); start with the
-one-page [brand sheet](docs/brand/conch-brand-sheet.png) and the usage notes in
-[`docs/brand/README.md`](docs/brand/README.md). Architecture diagrams are in
+`conch` wears the **giuskywalkerxyz** palette, type and prompt — and its own concept, **the shell that
+listens**: the blade-red spiral at the centre of teal sonar echo rings, caught-session nodes
+(`s1`, `s2`, …), a live listening waveform, a red block cursor and the MCP pipeline strip
+`enumerate → analyze_privesc → run_command → session_report`. The spiral mark, lockups, README
+banner, social card, brand sheet and usage notes live in [`docs/brand/`](docs/brand/README.md); start
+with the one-page [brand sheet](docs/brand/conch-brand-sheet.png). Architecture diagrams are in
 [`docs/diagrams/`](docs/diagrams/).
+
+<img src="docs/brand/echo.svg" alt="" width="100%">
 
 <p align="center">
   <a href="docs/brand/conch-brand-sheet.png"><img src="docs/brand/conch-brand-sheet.png" alt="conch brand sheet — mark, palette, typography and voice" width="100%"></a>
