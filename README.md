@@ -23,6 +23,17 @@
 
 <img src="docs/brand/echo.svg" alt="" width="100%">
 
+```text
+            )))            ██████╗   ██████╗   ███╗   ██╗   ██████╗  ██╗  ██╗
+         ((  o  ))        ██╔════╝  ██╔═══██╗  ████╗  ██║  ██╔════╝  ██║  ██║
+        (( ((o)) ))       ██║       ██║   ██║  ██╔██╗ ██║  ██║       ███████║
+         ((  o  ))        ██║       ██║   ██║  ██║╚██╗██║  ██║       ██╔══██║
+            )))           ╚██████╗  ╚██████╔╝  ██║ ╚████║  ╚██████╗  ██║  ██║
+                           ╚═════╝   ╚═════╝   ╚═╝  ╚═══╝   ╚═════╝  ╚═╝  ╚═╝
+  root@giuskywalker:~# listening :4444  ·  the shell that listens
+     s1 ◂── enumerate ──▸ analyze_privesc ──▸ run_command ──▸ session_report
+```
+
 `conch` catches reverse shells, keeps them organized, and hands an AI client a structured view of the
 target so it can help you escalate. It listens on one or more TCP ports, probes every shell, upgrades
 Unix shells to a PTY, captures commands and transcripts, moves files, and exposes a local control API.
