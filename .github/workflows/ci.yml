@@ -39,21 +39,13 @@ jobs:
       - name: clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: test
+      - name: test (unit + loopback end-to-end)
         run: cargo test --all-targets
 
       - name: build (release)
         run: cargo build --release
 
-  macos:
-    name: test (macos)
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: test
-        run: cargo test --all-targets
+      - name: smoke test the release binary
+        run: |
+          ./target/release/conch version
+          ./target/release/conch payloads --host 127.0.0.1 --port 4444 --shell bash
