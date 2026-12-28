@@ -15,7 +15,13 @@
 [![MCP](https://img.shields.io/badge/MCP-10%20tools-05090b?style=flat-square&logo=modelcontextprotocol&logoColor=8ff5df)](#mcp-tools)
 [![Website](https://img.shields.io/badge/giullianoamaral.com-05090b?style=flat-square&logo=googlechrome&logoColor=3ddc84)](https://giullianoamaral.com)
 
-<img src="docs/brand/saber.svg" alt="" width="100%">
+<p align="center">
+  <img src="https://img.shields.io/badge/listening-0.0.0.0%3A4444-05090b?style=flat-square&labelColor=05090b&color=3ddc84" alt="listening on 0.0.0.0:4444">
+  <img src="https://img.shields.io/badge/control-127.0.0.1%3A31337-05090b?style=flat-square&labelColor=05090b&color=57d68d" alt="control API on 127.0.0.1:31337">
+  <img src="https://img.shields.io/badge/privesc-enumerate%20%E2%86%92%20analyze%20%E2%86%92%20report-05090b?style=flat-square&labelColor=05090b&color=8ff5df" alt="privesc pipeline: enumerate to analyze to report">
+</p>
+
+<img src="docs/brand/echo.svg" alt="" width="100%">
 
 `conch` catches reverse shells, keeps them organized, and hands an AI client a structured view of the
 target so it can help you escalate. It listens on one or more TCP ports, probes every shell, upgrades
