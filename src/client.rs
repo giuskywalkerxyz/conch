@@ -214,11 +214,29 @@ impl ControlClient {
         .await
     }
 
+    /// `Resize` → forward the operator terminal size (and optionally `TERM`) to a PTY session.
+    pub async fn resize(
+        &self,
+        session: &str,
+        rows: u16,
+        cols: u16,
+        term: Option<&str>,
+    ) -> Result<Value, String> {
+        self.call(&ControlRequest::Resize {
+            session: session.to_string(),
+            rows,
+            cols,
+            term: term.map(str::to_string),
+        })
+        .await
+    }
+
     /// `Attach`: switch the control connection to a raw interactive relay with `session`.
     ///
     /// * Reads and validates the acknowledgement line first.
-    /// * With a TTY on stdin: enables crossterm raw mode, forwards stdin → session and session →
-    ///   stdout, and detaches on `Ctrl-]` (byte `0x1d`). The terminal is always restored.
+    /// * With a TTY on stdin: enables crossterm raw mode, forwards the terminal size + `SIGWINCH`
+    ///   to the session PTY, forwards stdin → session and session → stdout, and detaches on
+    ///   `Ctrl-]` (byte `0x1d`). The terminal is always restored (RAII + signal handling).
     /// * Without a TTY: plain byte copy until stdin or the session closes.
     pub async fn attach(&self, session: &str) -> Result<(), String> {
         let stream = self.connect().await?;
@@ -258,7 +276,7 @@ impl ControlClient {
         if !tty {
             relay_plain(rd, wr).await
         } else {
-            relay_tty(rd, wr).await
+            relay_tty(rd, wr, self.clone(), session.to_string()).await
         }
     }
 }
@@ -451,63 +469,189 @@ async fn relay_plain(
     Ok(())
 }
 
-/// TTY relay: raw mode, stdin bytes → session, session bytes → stdout, detach on `Ctrl-]`.
-/// Raw mode is always disabled again before returning, on every path.
-async fn relay_tty(
-    mut rd: BufReader<tokio::net::tcp::OwnedReadHalf>,
-    mut wr: tokio::net::tcp::OwnedWriteHalf,
-) -> Result<(), String> {
-    crossterm::terminal::enable_raw_mode()
-        .map_err(|e| format!("could not enable terminal raw mode: {e}"))?;
-    let result = relay_tty_inner(&mut rd, &mut wr).await;
-    let restore = crossterm::terminal::disable_raw_mode();
-    match (result, restore) {
-        (Err(e), _) => Err(e),
-        (Ok(()), Err(e)) => Err(format!("could not restore terminal mode: {e}")),
-        (Ok(()), Ok(())) => Ok(()),
+/// Guard that restores the terminal from raw mode on every exit path — normal return, a `?`
+/// error, a detach, a caught signal, or an unwinding panic — so conch never leaves the operator's
+/// terminal with echo off and the cursor stuck.
+struct RawModeGuard;
+
+impl RawModeGuard {
+    fn enable() -> Result<Self, String> {
+        crossterm::terminal::enable_raw_mode()
+            .map_err(|e| format!("could not enable terminal raw mode: {e}"))?;
+        Ok(RawModeGuard)
     }
 }
 
+impl Drop for RawModeGuard {
+    fn drop(&mut self) {
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+}
+
+/// Terminating signals that must restore the terminal before the process goes away. `SIGINT` is
+/// intentionally absent: in raw mode Ctrl-C is a byte forwarded to the remote shell, not a local
+/// signal.
+struct TerminateSignals {
+    #[cfg(unix)]
+    term: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    hangup: Option<tokio::signal::unix::Signal>,
+}
+
+impl TerminateSignals {
+    fn new() -> Self {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            Self {
+                term: signal(SignalKind::terminate()).ok(),
+                hangup: signal(SignalKind::hangup()).ok(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {}
+        }
+    }
+
+    /// Resolve when a terminating signal arrives (pends forever if none could be registered).
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        match (self.term.as_mut(), self.hangup.as_mut()) {
+            (Some(t), Some(h)) => {
+                tokio::select! { _ = t.recv() => {}, _ = h.recv() => {} }
+            }
+            (Some(t), None) => {
+                let _ = t.recv().await;
+            }
+            (None, Some(h)) => {
+                let _ = h.recv().await;
+            }
+            (None, None) => std::future::pending::<()>().await,
+        }
+        #[cfg(not(unix))]
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Forward the operator terminal size to the session PTY: once on attach (carrying `TERM`), then
+/// on every `SIGWINCH`. Resize is a separate short-lived control request, so it never interleaves
+/// with the raw relay bytes. Runs until [`relay_tty`] aborts it.
+async fn resize_task(client: ControlClient, session: String) {
+    let term = std::env::var("TERM").ok();
+    // `crossterm::terminal::size()` returns (columns, rows).
+    let (mut last_cols, mut last_rows) = crossterm::terminal::size().unwrap_or((80, 24));
+    let _ = client
+        .resize(&session, last_rows, last_cols, term.as_deref())
+        .await;
+
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let Ok(mut winch) = signal(SignalKind::window_change()) else {
+            return;
+        };
+        while winch.recv().await.is_some() {
+            // Coalesce a burst of resize events (drag-resize) before reading the final size.
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let (cols, rows) = crossterm::terminal::size().unwrap_or((last_cols, last_rows));
+            if (cols, rows) != (last_cols, last_rows) {
+                last_cols = cols;
+                last_rows = rows;
+                let _ = client.resize(&session, rows, cols, None).await;
+            }
+        }
+    }
+}
+
+/// TTY relay: put the local terminal in raw mode, forward the terminal size + `SIGWINCH` to the
+/// session PTY, relay keystrokes → session and session output → stdout, and detach on `Ctrl-]`.
+/// The terminal is always restored (RAII guard + signal handling), so the operator gets a genuine
+/// full TTY: job control, Ctrl-C to the remote, tab-completion and full-screen programs.
+async fn relay_tty(
+    mut rd: BufReader<tokio::net::tcp::OwnedReadHalf>,
+    mut wr: tokio::net::tcp::OwnedWriteHalf,
+    client: ControlClient,
+    session: String,
+) -> Result<(), String> {
+    let guard = RawModeGuard::enable()?;
+    let resizer = tokio::spawn(resize_task(client, session));
+    let outcome = relay_tty_inner(&mut rd, &mut wr).await;
+    resizer.abort();
+    // Leave raw mode before printing any status line so it is not staircased.
+    drop(guard);
+    match outcome {
+        Ok(msg) => {
+            if !msg.is_empty() {
+                eprintln!("[conch] {msg}");
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The relay loop. Returns a short status message for [`relay_tty`] to print after the terminal is
+/// restored (empty = print nothing).
+///
+/// Stdin is read on a dedicated OS thread rather than `tokio::io::stdin()`: tokio recommends this
+/// for interactive input because its stdin uses a blocking-pool read that cannot be cancelled and
+/// can buffer; the thread forwards every keystroke the instant it arrives over an mpsc channel. No
+/// line buffering, no sleeps and a flush after every write keep the relay near-instant.
 async fn relay_tty_inner(
     rd: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
     wr: &mut tokio::net::tcp::OwnedWriteHalf,
-) -> Result<(), String> {
+) -> Result<&'static str, String> {
     let mut out = tokio::io::stdout();
-    let mut stdin = tokio::io::stdin();
-    let mut in_buf = [0u8; 4096];
-    let mut out_buf = [0u8; 8192];
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1024);
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = [0u8; 4096];
+        loop {
+            match stdin.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.blocking_send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let mut signals = TerminateSignals::new();
+    let mut out_buf = [0u8; 16384];
     loop {
         tokio::select! {
             biased;
             r = rd.read(&mut out_buf) => {
                 let n = r.map_err(|e| format!("read from session: {e}"))?;
                 if n == 0 {
-                    // Session side closed: leave raw mode and tell the user on stderr.
-                    let _ = crossterm::terminal::disable_raw_mode();
-                    eprintln!("\n[conch] session closed");
-                    return Ok(());
+                    return Ok("session closed");
                 }
                 out.write_all(&out_buf[..n]).await.map_err(|e| format!("write stdout: {e}"))?;
                 out.flush().await.map_err(|e| format!("flush stdout: {e}"))?;
             }
-            r = stdin.read(&mut in_buf) => {
-                let n = r.map_err(|e| format!("read stdin: {e}"))?;
-                if n == 0 {
-                    // Stdin EOF (e.g. terminal went away): detach cleanly.
-                    return Ok(());
-                }
-                // Ctrl-] (0x1d) detaches. Bytes before it are still forwarded.
-                if let Some(pos) = in_buf[..n].iter().position(|&b| b == 0x1d) {
+            maybe = rx.recv() => {
+                let Some(bytes) = maybe else {
+                    // Stdin reached EOF (terminal went away): detach cleanly.
+                    return Ok("");
+                };
+                // Ctrl-] (0x1d) detaches; bytes before it are still forwarded.
+                if let Some(pos) = bytes.iter().position(|&b| b == 0x1d) {
                     if pos > 0 {
-                        let _ = wr.write_all(&in_buf[..pos]).await;
-                        let _ = wr.flush().await;
+                        wr.write_all(&bytes[..pos]).await.map_err(|e| format!("write to session: {e}"))?;
+                        wr.flush().await.map_err(|e| format!("write to session: {e}"))?;
                     }
-                    let _ = crossterm::terminal::disable_raw_mode();
-                    eprintln!("\n[conch] detached (session keeps running)");
-                    return Ok(());
+                    return Ok("detached (session keeps running)");
                 }
-                wr.write_all(&in_buf[..n]).await.map_err(|e| format!("write to session: {e}"))?;
+                wr.write_all(&bytes).await.map_err(|e| format!("write to session: {e}"))?;
                 wr.flush().await.map_err(|e| format!("write to session: {e}"))?;
+            }
+            _ = signals.recv() => {
+                return Ok("terminated");
             }
         }
     }
@@ -706,5 +850,24 @@ mod tests {
             mock_server(json!({"ok": false, "error": "no such session: s7"}).to_string()).await;
         let err = ControlClient::new(&addr).attach("s7").await.unwrap_err();
         assert!(err.contains("no such session: s7"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn resize_sends_dimensions_and_term() {
+        let (addr, handle) =
+            mock_server(json!({"ok": true, "data": {"session":"s1","applied":true}}).to_string())
+                .await;
+        let v = ControlClient::new(&addr)
+            .resize("s1", 40, 120, Some("xterm-256color"))
+            .await
+            .unwrap();
+        assert_eq!(v["applied"], json!(true));
+        let seen = handle.await.unwrap();
+        let req: Value = serde_json::from_str(seen.trim()).unwrap();
+        assert_eq!(req["op"], "resize");
+        assert_eq!(req["session"], "s1");
+        assert_eq!(req["rows"], 40);
+        assert_eq!(req["cols"], 120);
+        assert_eq!(req["term"], "xterm-256color");
     }
 }

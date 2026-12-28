@@ -62,6 +62,18 @@ pub enum ControlRequest {
     },
     /// Disconnect a session.
     Kill { session: String },
+    /// Forward the operator terminal size (and optionally `TERM`) to an upgraded PTY session.
+    ///
+    /// Applied by writing a `stty rows R cols C` line (optionally preceded by `export TERM=...`)
+    /// to the shell, so the remote PTY and full-screen programs render at the right size. A no-op
+    /// on sessions that are not a PTY.
+    Resize {
+        session: String,
+        rows: u16,
+        cols: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        term: Option<String>,
+    },
     /// Switch this connection to a raw interactive relay with the session.
     Attach { session: String },
 }
@@ -195,6 +207,31 @@ mod tests {
         assert_eq!(ping, ControlRequest::Ping);
         let list: ControlRequest = serde_json::from_str(r#"{"op":"list"}"#).unwrap();
         assert_eq!(list, ControlRequest::List);
+
+        let resize = ControlRequest::Resize {
+            session: "s1".into(),
+            rows: 40,
+            cols: 120,
+            term: Some("xterm-256color".into()),
+        };
+        let line = serde_json::to_string(&resize).unwrap();
+        assert!(line.contains("\"op\":\"resize\""));
+        assert_eq!(
+            serde_json::from_str::<ControlRequest>(&line).unwrap(),
+            resize
+        );
+        // `term` is optional on the wire.
+        let bare: ControlRequest =
+            serde_json::from_str(r#"{"op":"resize","session":"s1","rows":24,"cols":80}"#).unwrap();
+        assert_eq!(
+            bare,
+            ControlRequest::Resize {
+                session: "s1".into(),
+                rows: 24,
+                cols: 80,
+                term: None
+            }
+        );
     }
 
     #[test]
