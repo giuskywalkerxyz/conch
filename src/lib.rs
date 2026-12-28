@@ -6,7 +6,9 @@
 //! * [`mcp`] — Model Context Protocol server over stdio (tools for AI clients).
 //! * [`payloads`] — reverse-shell one-liner generator.
 //! * [`cli`] — command-line front end.
+//! * [`banner`] — colored startup wordmark printed to stderr.
 
+pub mod banner;
 pub mod cli;
 pub mod client;
 pub mod handler;

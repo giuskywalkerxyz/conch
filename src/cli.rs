@@ -37,6 +37,9 @@ impl ClientArgs {
     arg_required_else_help = true
 )]
 struct Cli {
+    /// Suppress the startup banner (also skipped automatically when stderr is not a terminal)
+    #[arg(short, long, global = true)]
+    quiet: bool,
     #[command(subcommand)]
     command: Commands,
 }
@@ -240,6 +243,7 @@ pub async fn run(args: Vec<String>) -> i32 {
             };
         }
     };
+    crate::banner::print_startup(cli.quiet);
     dispatch(cli.command).await
 }
 
@@ -766,6 +770,15 @@ mod tests {
         ));
         // `help` is clap's built-in help subcommand.
         assert!(parse(&["help"]).is_err());
+    }
+
+    #[test]
+    fn global_quiet_flag_parses_before_or_after_the_subcommand() {
+        assert!(!parse(&["ls"]).unwrap().quiet, "quiet defaults to off");
+        assert!(parse(&["--quiet", "ls"]).unwrap().quiet);
+        assert!(parse(&["ls", "--quiet"]).unwrap().quiet);
+        assert!(parse(&["-q", "version"]).unwrap().quiet);
+        assert!(parse(&["version", "-q"]).unwrap().quiet);
     }
 
     #[test]
