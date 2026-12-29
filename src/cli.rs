@@ -287,10 +287,13 @@ pub async fn run(args: Vec<String>) -> i32 {
             };
         }
     };
-    // The CONCH wordmark banner belongs to `conch listen` only; every other subcommand prints
-    // just its own output (plus its spinner while it works).
-    if matches!(cli.command.as_ref(), Some(Commands::Listen(_))) {
-        crate::banner::print_startup(cli.quiet);
+    // Each banner belongs to one command: `conch listen` shows the CONCH wordmark, `conch root`
+    // shows its own red ROOT figlet (and the PWNED figlet once root is obtained); every other
+    // subcommand prints just its own output (plus its spinner while it works).
+    match cli.command.as_ref() {
+        Some(Commands::Listen(_)) => crate::banner::print_startup(cli.quiet),
+        Some(Commands::Root(a)) if !a.json => crate::banner::print_root_banner(cli.quiet),
+        _ => {}
     }
     if cli.update {
         return crate::update::run_update();

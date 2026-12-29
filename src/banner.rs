@@ -1,9 +1,13 @@
-//! Startup banner — a colored figlet rendering of the `conch` wordmark.
+//! Colored figlet banners.
 //!
-//! Printed to **stderr** once per CLI invocation so it never pollutes machine output on stdout.
-//! It is suppressed when `--quiet` is set, and skipped entirely when stderr is not a terminal, so
-//! piped/redirected output and the `conch mcp` stdio stream stay free of banner chrome and ANSI
-//! escape sequences.
+//! * `conch listen` prints the teal→green `conch` wordmark ([`print_startup`]).
+//! * `conch root` prints its own red `ROOT` figlet ([`print_root_banner`]) — a different font and
+//!   palette from the listen banner — and the `PWNED` figlet ([`print_pwned`]) once root is
+//!   actually obtained.
+//!
+//! Banners go to **stderr** so they never pollute machine output on stdout. They are suppressed
+//! when `--quiet` is set and skipped entirely when stderr is not a terminal, so piped/redirected
+//! output and the `conch mcp` stdio stream stay free of banner chrome and ANSI escape sequences.
 
 use std::io::{IsTerminal, Write};
 
@@ -51,6 +55,87 @@ const PWNED_COLORS: [&str; 5] = [
     "\x1b[1;38;2;255;51;80m",   // E — #ff3350 blade red
     "\x1b[1;38;2;255;31;61m",   // D — #ff1f3d deep blade red
 ];
+
+/// `ROOT` in the classic figlet "Standard" font (6 rows, 31 columns) — the banner of
+/// `conch root`, deliberately a different typeface from the `conch` block wordmark shown by
+/// `conch listen` and from the `PWNED` ANSI Shadow figlet shown when root is obtained.
+const ROOT_FIGLET: [&str; 6] = [
+    r" ____     ___     ___    _____ ",
+    r"|  _ \   / _ \   / _ \  |_   _|",
+    r"| |_) | | | | | | | | |   | |  ",
+    r"|  _ <  | |_| | | |_| |   | |  ",
+    r"| |_) |  \___/   \___/    | |  ",
+    r"|____/                    |_|  ",
+];
+
+/// Column spans `[start, end)` of the R, O, O and T glyphs inside [`ROOT_FIGLET`].
+const ROOT_SPANS: [(usize, usize); 4] = [(0, 7), (8, 15), (16, 23), (24, 31)];
+
+/// Red ramp for the ROOT banner: accent red → blade red → deep blade red.
+const ROOT_COLORS: [&str; 4] = [
+    "\x1b[1;38;2;255;74;95m", // R — #ff4a5f accent red
+    "\x1b[1;38;2;255;51;80m", // O — #ff3350 blade red
+    "\x1b[1;38;2;255;42;71m", // O — #ff2a47
+    "\x1b[1;38;2;255;31;61m", // T — #ff1f3d deep blade red
+];
+
+const ROOT_TAGLINE: &str = "autonomous privilege escalation";
+
+/// Render the `conch root` banner: the red `ROOT` figlet plus a caption line, optionally colored.
+///
+/// Plain (`color = false`) it is the same art without ANSI escapes. Ends with a blank line, like
+/// the `conch listen` banner.
+pub fn render_root_banner(color: bool) -> String {
+    let mut s = String::from("\n");
+    for row in ROOT_FIGLET {
+        if color {
+            let glyphs: Vec<char> = row.chars().collect();
+            let mut at = 0usize;
+            for (span, paint) in ROOT_SPANS.iter().zip(ROOT_COLORS.iter()) {
+                let start = span.0.min(glyphs.len());
+                let end = span.1.min(glyphs.len());
+                // Spaces between the letters stay uncolored.
+                if start > at {
+                    s.extend(&glyphs[at..start]);
+                }
+                s.push_str(paint);
+                s.extend(&glyphs[start..end]);
+                s.push_str(RESET);
+                at = end;
+            }
+            if at < glyphs.len() {
+                s.extend(&glyphs[at..]);
+            }
+        } else {
+            s.push_str(row);
+        }
+        s.push('\n');
+    }
+    if color {
+        s.push_str(&format!(
+            "{ACCENT}  )))  {RESET}{}ROOT{RESET}{MUTED} · {ROOT_TAGLINE}{RESET} {ACCENT}█{RESET}\n\n",
+            ROOT_COLORS[1]
+        ));
+    } else {
+        s.push_str(&format!("  )))  ROOT · {ROOT_TAGLINE} █\n\n"));
+    }
+    s
+}
+
+/// Print the `conch root` banner to stderr (only on a terminal, and not with `--quiet`).
+pub fn print_root_banner(quiet: bool) {
+    if quiet {
+        return;
+    }
+    let stderr = std::io::stderr();
+    if !stderr.is_terminal() {
+        return;
+    }
+    let color = pwned_color_enabled(true);
+    let mut lock = stderr.lock();
+    let _ = lock.write_all(render_root_banner(color).as_bytes());
+    let _ = lock.flush();
+}
 
 /// Render the colored banner (with ANSI escapes) as a single string ending in a blank line.
 ///
@@ -261,5 +346,82 @@ mod tests {
     #[test]
     fn pwned_color_is_off_for_non_tty_streams() {
         assert!(!pwned_color_enabled(false));
+    }
+
+    #[test]
+    fn root_banner_is_a_different_figlet_from_listen_and_pwned() {
+        // Same-width rows, spans cover the glyphs in order, caption is present.
+        let width = ROOT_FIGLET[0].chars().count();
+        for row in ROOT_FIGLET {
+            assert_eq!(row.chars().count(), width, "ragged row: {row}");
+        }
+        for pair in ROOT_SPANS.windows(2) {
+            assert!(pair[0].1 < pair[1].0, "spans overlap: {pair:?}");
+        }
+        assert_eq!(ROOT_SPANS[3].1, width);
+        let plain = render_root_banner(false);
+        assert!(
+            !plain.contains('\x1b'),
+            "plain variant must have no ANSI escapes"
+        );
+        for row in ROOT_FIGLET {
+            assert!(plain.contains(row), "missing ROOT row: {row}");
+        }
+        assert!(plain.contains(")))  ROOT · autonomous privilege escalation █"));
+        assert!(plain.starts_with('\n') && plain.ends_with("\n\n"));
+        // Different typeface / art from the `conch listen` banner and the PWNED figlet.
+        assert!(
+            !plain.contains(WORDMARK[0]) && !plain.contains("PWNED"),
+            "root banner must not reuse the listen or PWNED art: {plain}"
+        );
+        for row in ROOT_FIGLET {
+            assert!(
+                !WORDMARK.contains(&row) && !PWNED_FIGLET.contains(&row),
+                "row shared with another banner: {row}"
+            );
+        }
+        // The ROOT figlet is all reds: none of the teal/green of the listen banner or PWNED's
+        // first two letters.
+        assert!(
+            ROOT_COLORS.iter().all(|c| *c != TERM && *c != HUD)
+                && !ROOT_COLORS.contains(&PWNED_COLORS[0])
+                && !ROOT_COLORS.contains(&PWNED_COLORS[1]),
+            "ROOT must use its own red ramp, not the listen/PWNED teal-green colors"
+        );
+    }
+
+    #[test]
+    fn root_banner_colors_each_letter_red_and_resets() {
+        let colored = render_root_banner(true);
+        // Same art as the plain version once escapes are removed.
+        assert_eq!(strip_ansi(&colored), render_root_banner(false));
+        // R, O, O, T appear in order, each in its own red shade.
+        let mut last = 0usize;
+        for paint in ROOT_COLORS {
+            let pos = colored[last..]
+                .find(paint)
+                .unwrap_or_else(|| panic!("missing color {paint:?}"));
+            last += pos + paint.len();
+        }
+        assert!(colored.contains(ACCENT) && colored.contains(MUTED));
+        assert!(colored.contains(&format!("{ROOT_TAGLINE}{RESET} {ACCENT}█{RESET}\n\n")));
+        // Every glyph span is closed with a reset before the next letter starts.
+        for row in ROOT_FIGLET {
+            let glyphs: Vec<char> = row.chars().collect();
+            let mut painted = String::new();
+            let mut at = 0usize;
+            for (span, paint) in ROOT_SPANS.iter().zip(ROOT_COLORS.iter()) {
+                painted.extend(&glyphs[at..span.0]);
+                painted.push_str(paint);
+                painted.extend(&glyphs[span.0..span.1]);
+                painted.push_str(RESET);
+                at = span.1;
+            }
+            painted.extend(&glyphs[at..]);
+            assert!(
+                colored.contains(&painted),
+                "row not painted as expected: {row}"
+            );
+        }
     }
 }

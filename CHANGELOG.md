@@ -4,6 +4,18 @@ All notable changes to conch are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `conch root` has its own banner: a red `ROOT` figlet (classic figlet "Standard" typeface, accent
+  red -> deep blade red) with the caption `)))  ROOT · autonomous privilege escalation  █`. It is
+  different from the teal->green `conch` wordmark printed by `conch listen` and from the `PWNED`
+  figlet shown when root is obtained; hidden with `--quiet`, `--json` or when stderr is not a TTY.
+- Faster `conch root`: cheap plan checks (sudo, capabilities, writable, groups) run first and their
+  exploits are tried before the filesystem-wide SUID/SGID scan; the first working method wins.
+  Spinner + timers on stderr for `root`, `enum`, `analyze` and `report`. `conch ls` renders each
+  session as a colored rounded box. The CONCH wordmark banner is printed only by `conch listen`.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added
