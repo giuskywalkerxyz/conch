@@ -1,6 +1,6 @@
 [package]
 name = "conch"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 description = "AI-native reverse shell handler — a Rust shell handler with a privilege-escalation copilot over MCP"

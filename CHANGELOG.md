@@ -4,7 +4,7 @@ All notable changes to conch are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-29
 
 ### Added
 - **fail2ban-client sudo privesc.** A `(ALL) NOPASSWD: /usr/bin/fail2ban-client` rule is now in the
@@ -92,4 +92,5 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Visual identity shared with github.com/giuskywalkerxyz (brand assets in
   `docs/brand/`, architecture diagrams in `docs/diagrams/`).
 
+[0.2.0]: https://github.com/giuskywalkerxyz/conch/releases/tag/v0.2.0
 [0.1.0]: https://github.com/giuskywalkerxyz/conch/releases/tag/v0.1.0

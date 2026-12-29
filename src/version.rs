@@ -4,4 +4,4 @@
 pub const NAME: &str = "conch";
 
 /// Semantic version of the binary.
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "0.2.0";

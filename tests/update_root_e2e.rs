@@ -7,7 +7,7 @@
 //! local git remote with a stub `cargo` so no network or real release build is needed.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -17,15 +17,59 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_conch")
 }
 
-/// Two distinct free loopback ports, picked while both sockets are still bound: asking for two
-/// ephemeral ports one after another can hand back the same port (the first socket is already
-/// closed), which would make the listener and the control API collide on startup.
-fn free_ports() -> (u16, u16) {
-    let a = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    let b = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    let pa = a.local_addr().expect("local addr").port();
-    let pb = b.local_addr().expect("local addr").port();
-    (pa, pb)
+/// Spawn `conch listen --no-upgrade` on kernel-assigned ports (`:0`) and parse the bound
+/// addresses from its startup summary. Returns `(child, listen_port, control_addr)`.
+fn spawn_listener(dir: &Path) -> (KillOnDrop, u16, String) {
+    let out_file = dir.join("listen.out");
+    let out = std::fs::File::create(&out_file).expect("create listener stdout");
+    let handler = KillOnDrop(
+        Command::new(bin())
+            .args([
+                "listen",
+                "--listen",
+                "127.0.0.1:0",
+                "--control",
+                "127.0.0.1:0",
+                "--log-dir",
+                dir.join("logs").to_str().unwrap(),
+                "--no-upgrade",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn conch listen"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = std::fs::read_to_string(&out_file).unwrap_or_default();
+        if let Some(line) = text.lines().find(|l| l.contains("[conch] listeners:")) {
+            let field = |key: &str| {
+                line.split(key)
+                    .nth(1)
+                    .and_then(|s| s.split('|').next())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default()
+            };
+            let listen = field("listeners:");
+            let control = field("control:");
+            let port = listen
+                .rsplit(':')
+                .next()
+                .and_then(|p| p.parse::<u16>().ok())
+                .unwrap_or_else(|| panic!("no listen port in startup summary: {line}"));
+            assert!(
+                !control.is_empty(),
+                "no control addr in startup summary: {line}"
+            );
+            return (handler, port, control);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "listener startup summary never appeared: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn unique() -> u128 {
@@ -108,9 +152,10 @@ echo "cargo $*" >> "$PWD/.fake-cargo.log"
 case "$1" in
   build)
     mkdir -p "$PWD/target/release"
-    cat > "$PWD/target/release/conch" <<'EOS'
+    ver="$(cat "$PWD/VERSION.txt" 2>/dev/null || echo 0.0.0)"
+    cat > "$PWD/target/release/conch" <<EOS
 #!/bin/sh
-echo "conch 0.2.0"
+echo "conch $ver"
 EOS
     chmod +x "$PWD/target/release/conch"
     exit 0
@@ -120,9 +165,18 @@ echo "fake cargo: unexpected arguments: $*" >&2
 exit 1
 "#;
 
-/// Create a bare remote, a seed clone that tags v0.1.0, and a second checkout cloned at v0.1.0.
+/// Next minor version after `v` (`0.2.0` -> `0.3.0`), used as the "newer release" in tests so the
+/// fixture keeps working when the crate version is bumped.
+fn next_minor(v: &str) -> String {
+    let mut it = v.split('.');
+    let major = it.next().unwrap_or("0");
+    let minor: u64 = it.next().unwrap_or("0").parse().unwrap_or(0);
+    format!("{major}.{}.0", minor + 1)
+}
+
+/// Create a bare remote, a seed clone that tags `v{version}`, and a second checkout cloned at it.
 /// Returns `(remote, seed, checkout)`.
-fn make_release_repos(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+fn make_release_repos(root: &Path, version: &str) -> (PathBuf, PathBuf, PathBuf) {
     let remote = root.join("remote.git");
     let seed = root.join("seed");
     let checkout = root.join("checkout");
@@ -131,15 +185,27 @@ fn make_release_repos(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
 
     std::fs::create_dir_all(&seed).unwrap();
     git(&seed, &["init", "--quiet", "-b", "main"]);
-    std::fs::write(seed.join("VERSION.txt"), "0.1.0\n").unwrap();
+    std::fs::write(seed.join("VERSION.txt"), format!("{version}\n")).unwrap();
     std::fs::write(
         seed.join("Cargo.toml"),
-        "[package]\nname = \"conch\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        format!("[package]\nname = \"conch\"\nversion = \"{version}\"\nedition = \"2021\"\n"),
     )
     .unwrap();
     git(&seed, &["add", "."]);
-    git(&seed, &["commit", "--quiet", "-m", "release 0.1.0"]);
-    git(&seed, &["tag", "-a", "v0.1.0", "-m", "v0.1.0"]);
+    git(
+        &seed,
+        &["commit", "--quiet", "-m", &format!("release {version}")],
+    );
+    git(
+        &seed,
+        &[
+            "tag",
+            "-a",
+            &format!("v{version}"),
+            "-m",
+            &format!("v{version}"),
+        ],
+    );
     git(
         &seed,
         &["remote", "add", "origin", remote.to_str().unwrap()],
@@ -162,7 +228,9 @@ fn make_release_repos(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
 fn update_flag_rebuilds_binary_from_latest_release_tag() {
     let dir = TempDir::new("update");
     let root = dir.path();
-    let (_remote, seed, checkout) = make_release_repos(root);
+    let cur = env!("CARGO_PKG_VERSION");
+    let next = next_minor(cur);
+    let (_remote, seed, checkout) = make_release_repos(root, cur);
 
     let fake_cargo = root.join("fake-cargo");
     write_exec(&fake_cargo, FAKE_CARGO);
@@ -189,10 +257,13 @@ fn update_flag_rebuilds_binary_from_latest_release_tag() {
         "first --update failed: {}\n{so}",
         err(&o)
     );
-    assert!(so.contains("latest release: v0.1.0"), "stdout: {so}");
+    assert!(
+        so.contains(&format!("latest release: v{cur}")),
+        "stdout: {so}"
+    );
     assert!(so.contains("already on the latest release"), "stdout: {so}");
     assert!(
-        so.contains("conch is on the latest release v0.1.0"),
+        so.contains(&format!("conch is on the latest release v{cur}")),
         "stdout: {so}"
     );
     let log = std::fs::read_to_string(checkout.join(".fake-cargo.log")).expect("cargo log");
@@ -202,13 +273,24 @@ fn update_flag_rebuilds_binary_from_latest_release_tag() {
     );
     // The installed binary is now the freshly built one.
     let v = Command::new(&installed).arg("version").output().unwrap();
-    assert_eq!(out(&v).trim(), "conch 0.2.0");
+    assert_eq!(out(&v).trim(), format!("conch {cur}"));
 
     // ---- 2) A newer release tag is pushed: --update moves the checkout to it and replaces the binary.
-    std::fs::write(seed.join("VERSION.txt"), "0.2.0\n").unwrap();
+    std::fs::write(seed.join("VERSION.txt"), format!("{next}\n")).unwrap();
+    std::fs::write(
+        seed.join("Cargo.toml"),
+        format!("[package]\nname = \"conch\"\nversion = \"{next}\"\nedition = \"2021\"\n"),
+    )
+    .unwrap();
     git(&seed, &["add", "."]);
-    git(&seed, &["commit", "--quiet", "-m", "release 0.2.0"]);
-    git(&seed, &["tag", "-a", "v0.2.0", "-m", "v0.2.0"]);
+    git(
+        &seed,
+        &["commit", "--quiet", "-m", &format!("release {next}")],
+    );
+    git(
+        &seed,
+        &["tag", "-a", &format!("v{next}"), "-m", &format!("v{next}")],
+    );
     git(&seed, &["push", "--quiet", "origin", "main", "--tags"]);
     // A newer pre-release tag must not win over the plain release.
     git(&seed, &["tag", "v0.9.0-rc1"]);
@@ -228,14 +310,20 @@ fn update_flag_rebuilds_binary_from_latest_release_tag() {
         .expect("run conch --update");
     let so = out(&o);
     assert!(o.status.success(), "--update failed: {}\n{so}", err(&o));
-    assert!(so.contains("latest release: v0.2.0"), "stdout: {so}");
-    assert!(so.contains("source updated to v0.2.0"), "stdout: {so}");
+    assert!(
+        so.contains(&format!("latest release: v{next}")),
+        "stdout: {so}"
+    );
+    assert!(
+        so.contains(&format!("source updated to v{next}")),
+        "stdout: {so}"
+    );
     assert!(so.contains("conch updated:"), "stdout: {so}");
-    assert!(so.contains("release v0.2.0"), "stdout: {so}");
+    assert!(so.contains(&format!("release v{next}")), "stdout: {so}");
     let head = git(&checkout, &["describe", "--tags", "--exact-match"]);
     assert_eq!(
         out(&head).trim(),
-        "v0.2.0",
+        format!("v{next}"),
         "checkout not on the release tag"
     );
     let log = std::fs::read_to_string(checkout.join(".fake-cargo.log")).expect("cargo log");
@@ -244,7 +332,7 @@ fn update_flag_rebuilds_binary_from_latest_release_tag() {
         "cargo log: {log}"
     );
     let v = Command::new(&installed).arg("version").output().unwrap();
-    assert_eq!(out(&v).trim(), "conch 0.2.0");
+    assert_eq!(out(&v).trim(), format!("conch {next}"));
 
     // ---- 3) A directory that is not a git checkout is a clean runtime error (exit 1).
     let not_git = root.join("not-git");
@@ -307,39 +395,7 @@ esac
 "#,
         );
 
-        let (listen_port, ctrl_port) = free_ports();
-        let ctrl = format!("127.0.0.1:{ctrl_port}");
-        let handler = Command::new(bin())
-            .args([
-                "listen",
-                "--listen",
-                &format!("127.0.0.1:{listen_port}"),
-                "--control",
-                &ctrl,
-                "--log-dir",
-                dir.path().join("logs").to_str().unwrap(),
-                "--no-upgrade",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn conch listen");
-        let handler = KillOnDrop(handler);
-
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let o = Command::new(bin())
-                .args(["ls", "--json"])
-                .env("CONCH_CONTROL", &ctrl)
-                .output()
-                .expect("run ls");
-            if o.status.success() {
-                break;
-            }
-            assert!(Instant::now() < deadline, "control API never came up");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        let (handler, listen_port, ctrl) = spawn_listener(dir.path());
 
         // Mock shell: TCP client bridged to /bin/sh, with the fake bin dir first in PATH.
         let path = format!(
