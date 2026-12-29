@@ -51,6 +51,10 @@ pub struct Escalation {
     pub root: bool,
     /// True when the interactive session itself is now a root shell (`id -u` == 0).
     pub session_root: bool,
+    /// True when the root shell is also a full TTY (PTY): after rooting, the handler's PTY
+    /// upgrade is run inside the root shell so it is an interactive `bash` on a fresh pty.
+    #[serde(default)]
+    pub root_tty: bool,
     /// User name before escalation (from enumeration).
     pub user_before: String,
     /// Winning attempt, when root was obtained.
@@ -518,6 +522,32 @@ async fn id_root_state(client: &ControlClient, session: &str) -> (bool, bool) {
     (euid, real)
 }
 
+/// Make the (root) shell a full TTY: ask the handler to run its PTY upgrade inside the current
+/// shell. Idempotent — a shell that already has a PTY only gets `TERM` fixed. Returns true when
+/// the session reports a TTY afterwards; otherwise records a note and returns false.
+async fn ensure_root_tty(client: &ControlClient, session: &str, notes: &mut Vec<String>) -> bool {
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        match client.upgrade(session).await {
+            Ok(v) => {
+                if v.get("tty").and_then(|x| x.as_bool()).unwrap_or(false) {
+                    return true;
+                }
+                last_err =
+                    "no PTY launcher (python/script/socat/helper) worked on the target".into();
+            }
+            Err(e) => last_err = e,
+        }
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    notes.push(format!(
+        "root shell is not a full TTY: the PTY upgrade failed ({last_err}) — run `conch upgrade {session}` to retry"
+    ));
+    false
+}
+
 /// Autonomous escalation using an existing enumeration report.
 pub async fn escalate_with_report(
     client: &ControlClient,
@@ -619,11 +649,19 @@ pub async fn escalate_with_report(
                     ex.rootify.clone().unwrap_or_else(|| ex.verify.clone())
                 ));
             }
+            // Give the root shell the same full-TTY treatment as a normal session: run the
+            // handler's PTY upgrade inside the freshly spawned root shell.
+            let root_tty = if session_root {
+                ensure_root_tty(client, session, &mut notes).await
+            } else {
+                false
+            };
             return Ok(Escalation {
                 session: session.to_string(),
                 generated_at: now_unix(),
                 root: true,
                 session_root,
+                root_tty,
                 user_before,
                 method: Some(attempt),
                 attempts,
@@ -648,6 +686,7 @@ pub async fn escalate_with_report(
         generated_at: now_unix(),
         root: false,
         session_root: false,
+        root_tty: false,
         user_before,
         method: None,
         attempts,
@@ -665,15 +704,19 @@ pub async fn escalate(
     // Already root? (`id` prints uid=0(root) ...).
     if let Ok(run) = client.run(session, "id", Some(4_000)).await {
         if !run.timed_out && run.output.lines().any(|l| l.trim().starts_with("uid=0(")) {
+            let mut notes = vec!["session is already uid 0 (root)".to_string()];
+            // Already root — still give the shell the full-TTY treatment.
+            let root_tty = ensure_root_tty(client, session, &mut notes).await;
             return Ok(Escalation {
                 session: session.to_string(),
                 generated_at: now_unix(),
                 root: true,
                 session_root: true,
+                root_tty,
                 user_before: "root".into(),
                 method: None,
                 attempts: Vec::new(),
-                notes: vec!["session is already uid 0 (root)".into()],
+                notes,
             });
         }
     }
@@ -696,15 +739,20 @@ pub fn render_escalation_human(e: &Escalation) -> String {
                     m.command,
                     if m.proof.is_empty() { "euid 0" } else { &m.proof },
                     if e.session_root {
-                        "interactive shell is now root (id -u = 0)"
+                        if e.root_tty {
+                            "interactive shell is now root (id -u = 0), full TTY (pty)"
+                        } else {
+                            "interactive shell is now root (id -u = 0) — not a TTY"
+                        }
                     } else {
                         "root verified for the command; interactive shell not replaced"
                     }
                 ));
             }
             None => out.push_str(&format!(
-                "ROOT on {} — the session is already root (uid 0).\n",
-                e.session
+                "ROOT on {} — the session is already root (uid 0){}.\n",
+                e.session,
+                if e.root_tty { ", full TTY (pty)" } else { "" }
             )),
         }
     } else {
@@ -935,6 +983,7 @@ mod tests {
             generated_at: 0,
             root: true,
             session_root: true,
+            root_tty: true,
             user_before: "bob".into(),
             method: Some(Attempt {
                 rank: 2,
@@ -952,5 +1001,25 @@ mod tests {
         assert!(text.starts_with("ROOT on s1"));
         assert!(text.contains("sudo vim (NOPASSWD)"));
         assert!(text.contains("uid=0(root)"));
+        assert!(text.contains("full TTY (pty)"), "{text}");
+
+        // A root shell without a PTY is reported as such.
+        let no_tty = Escalation {
+            root_tty: false,
+            ..e.clone()
+        };
+        let text = render_escalation_human(&no_tty);
+        assert!(text.contains("not a TTY"), "{text}");
+        // Already-root sessions mention the TTY state too.
+        let already = Escalation {
+            root_tty: true,
+            method: None,
+            ..e
+        };
+        let text = render_escalation_human(&already);
+        assert!(
+            text.contains("already root (uid 0), full TTY (pty)"),
+            "{text}"
+        );
     }
 }

@@ -492,3 +492,62 @@ print("STDERR", err.strip().replace("\n", " | "))
     assert!(so.contains("ATTACHED True"), "driver output: {so}");
     assert!(so.contains("RAN True"), "driver output: {so}");
 }
+
+#[test]
+fn root_upgrades_the_root_shell_to_a_full_tty() {
+    let lab = Lab::start();
+    // The lab session starts as a basic shell (--no-upgrade) and the fake `id` reports root.
+    let o = Command::new(bin())
+        .args(["root", "s1", "--no-attach", "--json"])
+        .env("CONCH_CONTROL", &lab.ctrl)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run conch root");
+    let so = out(&o);
+    assert!(o.status.success(), "root failed: {}\n{so}", err(&o));
+    let v: serde_json::Value = serde_json::from_str(&so).expect("root --json is JSON");
+    assert_eq!(v["root"], true, "{so}");
+    assert_eq!(v["session_root"], true, "{so}");
+    assert_eq!(
+        v["root_tty"], true,
+        "root shell was not upgraded to a TTY: {so}"
+    );
+
+    // The session itself is now a PTY session: `conch ls` reports tty + shell=pty.
+    let ls = Command::new(bin())
+        .args(["ls", "--json"])
+        .env("CONCH_CONTROL", &lab.ctrl)
+        .output()
+        .expect("run ls");
+    let lv: serde_json::Value = serde_json::from_str(&out(&ls)).expect("ls JSON");
+    let s = &lv["sessions"][0];
+    assert_eq!(s["tty"], true, "session tty flag: {lv}");
+    assert_eq!(s["shell"], "pty", "session shell: {lv}");
+
+    // Commands now run inside the root TTY shell (a pty device, not "not a tty").
+    let o = Command::new(bin())
+        .args(["run", "s1", "tty; echo tty-shell-ok"])
+        .env("CONCH_CONTROL", &lab.ctrl)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run conch run");
+    let txt = out(&o);
+    assert!(o.status.success(), "run failed: {}", err(&o));
+    assert!(
+        txt.contains("/dev/"),
+        "expected a pty device from `tty`: {txt}"
+    );
+    assert!(txt.contains("tty-shell-ok"), "{txt}");
+
+    // The human report mentions the full-TTY root shell as well.
+    let lab2 = Lab::start();
+    let o = Command::new(bin())
+        .args(["root", "s1", "--no-attach"])
+        .env("CONCH_CONTROL", &lab2.ctrl)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run conch root");
+    let so = out(&o);
+    assert!(o.status.success(), "root failed: {}\n{so}", err(&o));
+    assert!(so.contains("full TTY (pty)"), "stdout: {so}");
+}
