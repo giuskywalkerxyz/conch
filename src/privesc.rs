@@ -296,6 +296,34 @@ pub async fn enumerate(
         }
     }
 
+    // Checks that hit their timeout are retried once with a much larger budget. The first pass
+    // on a cold or loaded target can be slow (e.g. the SUID `find` scan), and dropping its
+    // findings left the summary without vectors on the first `conch root` run. The retry's Run
+    // queues behind the still-running command on the target and its capture is delimited by
+    // fresh sentinels, so late output from the first attempt cannot leak into it.
+    for result in results.iter_mut() {
+        if result.status != "timeout" {
+            continue;
+        }
+        let Some(def) = selected.iter().find(|d| d.id == result.id) else {
+            continue;
+        };
+        let retry_timeout = def.timeout_ms.saturating_mul(3).min(60_000);
+        let started = Instant::now();
+        if let Ok(run) = client.run(session, def.command, Some(retry_timeout)).await {
+            let retry_ms = started.elapsed().as_millis() as u64;
+            result.duration_ms = result.duration_ms.saturating_add(retry_ms);
+            // Keep whichever attempt captured more (a timed-out retry may still carry more of
+            // the streamed output than the first attempt did).
+            if run.output.len() > result.output.len() {
+                result.output = run.output;
+            }
+            if !run.timed_out {
+                result.status = "ok".to_string();
+            }
+        }
+    }
+
     Ok(parse_report(session, &os, results))
 }
 
@@ -3200,5 +3228,87 @@ mod tests {
                 "/home/bob/.ssh/id_ed25519".to_string()
             ]
         );
+    }
+
+    /// A check that times out on its first call (cold/slow target) must be retried once with a
+    /// larger budget, and its retry output must replace the empty partial result.
+    #[tokio::test]
+    async fn enumerate_retries_a_timed_out_check() {
+        use crate::protocol::{ControlRequest, ControlResponse, RunResult};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let mut suid_calls = 0usize;
+            let mut seen_timeouts: Vec<Option<u64>> = Vec::new();
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (rd, mut wr) = stream.into_split();
+                let mut lines = BufReader::new(rd).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let req: ControlRequest = match serde_json::from_str(&line) {
+                        Ok(r) => r,
+                        Err(_) => break,
+                    };
+                    let resp = match req {
+                        ControlRequest::Run {
+                            session,
+                            command,
+                            timeout_ms,
+                        } => {
+                            let (output, timed_out) = if command.contains("=== suid ===") {
+                                suid_calls += 1;
+                                if suid_calls == 1 {
+                                    seen_timeouts.push(timeout_ms);
+                                    ("=== suid ===".to_string(), true)
+                                } else {
+                                    seen_timeouts.push(timeout_ms);
+                                    (
+                                        "=== suid ===\n/usr/bin/find\n=== sgid ===\n".to_string(),
+                                        false,
+                                    )
+                                }
+                            } else {
+                                (String::new(), false)
+                            };
+                            ControlResponse::ok(
+                                serde_json::to_value(RunResult {
+                                    session,
+                                    command,
+                                    output,
+                                    duration_ms: 1,
+                                    timed_out,
+                                })
+                                .unwrap(),
+                            )
+                        }
+                        // `enumerate` asks for session metadata best-effort; an error is fine.
+                        _ => ControlResponse::err("not needed"),
+                    };
+                    let mut out = serde_json::to_string(&resp).unwrap();
+                    out.push('\n');
+                    if wr.write_all(out.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            seen_timeouts
+        });
+
+        let client = crate::client::ControlClient::new(addr);
+        let report = enumerate(&client, "s1", Some(vec!["suid".into()]))
+            .await
+            .unwrap();
+        assert_eq!(report.checks.len(), 1);
+        assert_eq!(
+            report.checks[0].status, "ok",
+            "the timed-out check should be retried and succeed"
+        );
+        assert_eq!(report.summary.suid_bins, vec!["/usr/bin/find".to_string()]);
+        server.abort();
     }
 }

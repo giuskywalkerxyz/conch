@@ -548,8 +548,61 @@ async fn ensure_root_tty(client: &ControlClient, session: &str, notes: &mut Vec<
     false
 }
 
+/// Checks whose findings feed the exploit plan. A timeout/error in one of these means the
+/// report may be missing vectors (cold or slow target on the first pass).
+const PLAN_CHECKS: [&str; 5] = ["identity", "sudo", "suid", "capabilities", "writable"];
+
+/// True when the report may be incomplete because a plan-relevant check timed out or failed.
+fn report_is_incomplete(report: &EnumReport) -> bool {
+    if report.summary.uid.is_empty() {
+        return true;
+    }
+    report.checks.iter().any(|c| {
+        (c.status == "timeout" || c.status == "error") && PLAN_CHECKS.contains(&c.id.as_str())
+    })
+}
+
+/// Should a failed escalation be retried with a fresh enumeration pass?
+///
+/// Yes when the report was built from timed-out/failed plan checks, or when every exploit
+/// candidate timed out (a slow first run, e.g. a cold `sudo`/SUID binary).
+fn escalation_needs_retry(first: &Escalation, report: &EnumReport) -> bool {
+    if first.root {
+        return false;
+    }
+    if report_is_incomplete(report) {
+        return true;
+    }
+    !first.attempts.is_empty() && first.attempts.iter().all(|a| a.status == "timeout")
+}
+
 /// Autonomous escalation using an existing enumeration report.
+///
+/// If the first pass does not get root and looks like it ran into timeouts (incomplete
+/// enumeration or every candidate timed out), the session is enumerated once more and the plan
+/// is retried — so the first `conch root` on a cold/slow target still works without running
+/// `conch analyze` first.
 pub async fn escalate_with_report(
+    client: &ControlClient,
+    session: &str,
+    report: &EnumReport,
+    opts: &EscalateOptions,
+) -> Result<Escalation, String> {
+    let first = escalate_with_report_once(client, session, report, opts).await?;
+    if !escalation_needs_retry(&first, report) {
+        return Ok(first);
+    }
+    let fresh = privesc::enumerate(client, session, None).await?;
+    let second = escalate_with_report_once(client, session, &fresh, opts).await?;
+    if second.root || second.attempts.len() >= first.attempts.len() {
+        Ok(second)
+    } else {
+        Ok(first)
+    }
+}
+
+/// One escalation pass over an already-collected enumeration report.
+async fn escalate_with_report_once(
     client: &ControlClient,
     session: &str,
     report: &EnumReport,
@@ -1021,5 +1074,93 @@ mod tests {
             text.contains("already root (uid 0), full TTY (pty)"),
             "{text}"
         );
+    }
+
+    fn check(id: &str, status: &str) -> crate::privesc::CheckResult {
+        crate::privesc::CheckResult {
+            id: id.into(),
+            title: id.into(),
+            status: status.into(),
+            output: String::new(),
+            duration_ms: 1,
+        }
+    }
+
+    #[test]
+    fn incomplete_reports_trigger_a_retry() {
+        // A report whose SUID check timed out may be missing vectors: retry.
+        let mut report = report_with(Summary {
+            uid: "1000".into(),
+            user: "bob".into(),
+            ..Default::default()
+        });
+        report.checks = vec![check("identity", "ok"), check("suid", "timeout")];
+        assert!(report_is_incomplete(&report));
+
+        // A failed plan check counts as well (e.g. the session hiccuped mid-enumeration).
+        report.checks = vec![check("identity", "ok"), check("sudo", "error")];
+        assert!(report_is_incomplete(&report));
+
+        // A clean report (even with nothing exploitable) is complete: no extra pass.
+        report.checks = vec![
+            check("identity", "ok"),
+            check("sudo", "ok"),
+            check("suid", "ok"),
+            check("capabilities", "ok"),
+            check("writable", "ok"),
+        ];
+        assert!(!report_is_incomplete(&report));
+
+        // A timeout in a non-plan check (cron, network, ...) does not make the report incomplete.
+        report.checks.push(check("cron", "timeout"));
+        assert!(!report_is_incomplete(&report));
+
+        // No identity (uid unknown) means the enumeration did not really run: retry.
+        let mut anon = report_with(Summary::default());
+        anon.checks = vec![check("identity", "ok")];
+        assert!(report_is_incomplete(&anon));
+    }
+
+    #[test]
+    fn retry_decision_only_for_failed_escalations() {
+        let report = report_with(Summary {
+            uid: "1000".into(),
+            ..Default::default()
+        });
+        let esc = |root: bool, statuses: &[&str]| Escalation {
+            session: "s1".into(),
+            generated_at: 0,
+            root,
+            session_root: false,
+            root_tty: false,
+            user_before: "bob".into(),
+            method: None,
+            attempts: statuses
+                .iter()
+                .enumerate()
+                .map(|(i, s)| Attempt {
+                    rank: (i + 1) as u32,
+                    vector: "suid".into(),
+                    title: "SUID find".into(),
+                    command: "find".into(),
+                    status: (*s).into(),
+                    duration_ms: 1,
+                    proof: String::new(),
+                })
+                .collect(),
+            notes: vec![],
+        };
+        assert!(!escalation_needs_retry(&esc(true, &["timeout"]), &report));
+        // Every candidate timed out (cold/slow target): retry once.
+        assert!(escalation_needs_retry(
+            &esc(false, &["timeout", "timeout"]),
+            &report
+        ));
+        // Candidates ran and simply failed: retrying would repeat the same work.
+        assert!(!escalation_needs_retry(
+            &esc(false, &["failed", "timeout"]),
+            &report
+        ));
+        assert!(!escalation_needs_retry(&esc(false, &[]), &report));
     }
 }
