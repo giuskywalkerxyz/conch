@@ -922,19 +922,55 @@ async fn try_helper_upgrade(session: &Session) -> bool {
     is_tty_now(session).await
 }
 
+/// When the session already has a TTY but its shell is not bash (e.g. the `/bin/sh` a rootify
+/// recipe leaves behind after replacing the upgraded bash), replace it in place with an
+/// interactive bash on the same PTY (`exec bash -i`). Returns true only when the shell actually
+/// became bash — targets without bash keep their existing TTY shell untouched.
+async fn try_bash_on_tty(session: &Session) -> bool {
+    const BASH_PROBE: &str = "printf '%s' \"${BASH_VERSION:-}\"";
+    let is_bash = |r: &crate::protocol::RunResult| !r.timed_out && !r.output.trim().is_empty();
+    if let Ok(r) = session
+        .run_locked(BASH_PROBE, Duration::from_millis(3000))
+        .await
+    {
+        if is_bash(&r) {
+            return false; // already a bash TTY
+        }
+    }
+    let Some(mut rx) = session.subscribe() else {
+        return false;
+    };
+    // `exec` replaces the shell in place; when bash is missing the command is a no-op.
+    let cmd = "if command -v bash >/dev/null 2>&1; then exec bash -i; fi\n";
+    if session.write_bytes(cmd.as_bytes()).await.is_err() {
+        return false;
+    }
+    let _ = collect_idle(&mut rx, UPGRADE_SETTLE_MAX, UPGRADE_SETTLE_IDLE).await;
+    match session
+        .run_locked(BASH_PROBE, Duration::from_millis(3000))
+        .await
+    {
+        Ok(r) => is_bash(&r),
+        Err(_) => false,
+    }
+}
+
 /// Full-TTY upgrade for Unix shells. The caller holds `cmd_lock`.
 ///
-/// 1. If the shell already has a TTY (e.g. the payload allocated one), just fix `TERM` + size.
+/// 1. If the shell already has a TTY (e.g. the payload allocated one, or a rootify recipe left a
+///    root `/bin/sh` on the session's PTY), turn it into an interactive bash on that PTY when
+///    bash exists, then fix `TERM` + size.
 /// 2. Otherwise run the native launcher chain ([`UPGRADE_COMMAND`]).
 /// 3. If the target has no launcher, upload and run the embedded static PTY helper.
 ///
 /// Returns true when the session is a PTY afterwards.
 async fn upgrade_pty(session: &Session) -> bool {
     if is_tty_now(session).await {
+        let became_bash = try_bash_on_tty(session).await;
         let _ = session
             .run_locked(TERM_FIX_COMMAND, Duration::from_millis(3000))
             .await;
-        mark_pty(session, false).await;
+        mark_pty(session, became_bash).await;
         return true;
     }
     if let Some(mut rx) = session.subscribe() {
@@ -999,6 +1035,7 @@ async fn setup_session(session: Arc<Session>, state: Arc<HandlerState>) {
         let client = crate::client::ControlClient::new(state.control.clone());
         let sid = session.id();
         let log_dir = state.log_dir.clone();
+        let session_for_root = session.clone();
         tokio::spawn(async move {
             let opts = crate::autopwn::EscalateOptions::default();
             match crate::autopwn::escalate(&client, &sid, &opts).await {
@@ -1007,13 +1044,34 @@ async fn setup_session(session: Arc<Session>, state: Arc<HandlerState>) {
                         let _ =
                             tokio::fs::write(log_dir.join(format!("{sid}-root.json")), text).await;
                     }
+                    if esc.root && esc.session_root {
+                        // The session is root now: reflect that in `conch ls` / `get_session`.
+                        session_for_root.update_info(|info| {
+                            info.user = "root".into();
+                            if esc.root_tty {
+                                info.tty = true;
+                                info.shell = "pty".into();
+                            }
+                        });
+                        // Same PWNED celebration as `conch root`, on the listener's stderr.
+                        use std::io::IsTerminal;
+                        let color =
+                            crate::banner::pwned_color_enabled(std::io::stderr().is_terminal());
+                        eprint!("{}", crate::banner::render_pwned(&sid, color));
+                    }
                     match (&esc.method, esc.root) {
                         (Some(m), true) => eprintln!(
                             "[conch] auto-root {sid}: ROOT via {} [{}] `{}`{}",
                             m.title,
                             m.vector,
                             m.command,
-                            if esc.session_root { " — session is now root" } else { "" }
+                            if esc.session_root && esc.root_tty {
+                                " — session is now root (full TTY)"
+                            } else if esc.session_root {
+                                " — session is now root"
+                            } else {
+                                ""
+                            }
                         ),
                         _ => eprintln!(
                             "[conch] auto-root {sid}: not root after {} attempt(s) — see {sid}-root.json",

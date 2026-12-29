@@ -533,6 +533,14 @@ async fn cmd_root(a: RootArgs) -> i32 {
     if a.json {
         println!("{json}");
     } else {
+        if esc.root {
+            // Celebratory PWNED figlet the moment root is actually obtained. Colored only on a
+            // terminal (NO_COLOR / TERM=dumb respected); never printed in --json mode.
+            let color = crate::banner::pwned_color_enabled(std::io::IsTerminal::is_terminal(
+                &std::io::stdout(),
+            ));
+            crate::banner::print_pwned(&a.session, color);
+        }
         print!("{}", crate::autopwn::render_escalation_human(&esc));
         if let Some(out) = &a.out {
             println!("\nJSON escalation written to {}", out.display());

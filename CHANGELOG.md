@@ -7,6 +7,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Root shells are full TTYs.** After `conch root` or `conch listen --auto-root` obtains root, the
+  handler runs its PTY upgrade inside the new root shell: an existing PTY whose shell was replaced
+  by a rootify recipe (e.g. `/bin/sh`) is re-exec'd as interactive `bash` on the same PTY, and a
+  non-PTY root shell gets the full `python3/script/socat`/static-helper PTY upgrade. `conch root`
+  reports `full TTY (pty)` in its JSON (`root_tty`) and human output; `--auto-root` logs
+  `session is now root (full TTY)` and `conch ls` shows `user: root`, `shell: pty`.
+- **PWNED figlet.** When `conch root` actually obtains root it prints a colored ASCII `PWNED`
+  figlet (one conch-palette color per letter: teal → green → accent red → blade red) before the
+  report. Colors are only used on a terminal (`NO_COLOR` / `TERM=dumb` respected); piped output gets
+  the plain figlet and `--json` stays machine-only. `conch listen --auto-root` prints the same art on
+  stderr when it roots a session.
 - `conch root <SESSION>` now drops you straight into the root shell: after a successful escalation it
   attaches to the session interactively (same raw relay as `conch attach`, `Ctrl-]` detaches). Use
   `--no-attach` (or `--json`) to only print the report. SUID python/perl rootify recipes and a
