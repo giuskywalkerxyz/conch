@@ -52,7 +52,7 @@ Run `conch help` for the full command reference; `--quiet` silences the startup 
 diagrams and the brand kit live in [`docs/`](docs/).
 
 <p align="center">
-  <img src="docs/demo/conch-demo.gif" alt="Split view: a www-data reverse shell from websrv01 lands on the conch operator while the victim client holds it open; conch ranks the privilege-escalation paths, attaches (id shows uid=33 www-data), then auto-escalates the session to a root shell (id shows uid=0 root)" width="100%">
+  <img src="docs/demo/conch-demo.gif" alt="Split view: a www-data reverse shell from websrv01 lands on the conch operator while the victim client holds it open; conch ranks the privilege-escalation paths, attaches (id shows uid=33 www-data), then auto-escalates the session to a full-TTY root shell (id shows uid=0 root, tty shows a real pty on websrv01)" width="100%">
 </p>
 
 ## Authorized use only
