@@ -11,7 +11,7 @@ use crate::client::{default_addr, session_from_get, transcript_from_get, Control
 use crate::handler::{run_listener, ListenConfig};
 use crate::payloads::{by_name, names, payloads, validate_host};
 use crate::privesc;
-use crate::protocol::{DEFAULT_CONTROL, DEFAULT_LISTEN, DEFAULT_LOG_DIR};
+use crate::protocol::{SessionInfo, DEFAULT_CONTROL, DEFAULT_LISTEN, DEFAULT_LOG_DIR};
 use crate::version::VERSION;
 
 /// Shared `--connect ADDR` option for client subcommands (default: `CONCH_CONTROL` or
@@ -287,7 +287,11 @@ pub async fn run(args: Vec<String>) -> i32 {
             };
         }
     };
-    crate::banner::print_startup(cli.quiet);
+    // The CONCH wordmark banner belongs to `conch listen` only; every other subcommand prints
+    // just its own output (plus its spinner while it works).
+    if matches!(cli.command.as_ref(), Some(Commands::Listen(_))) {
+        crate::banner::print_startup(cli.quiet);
+    }
     if cli.update {
         return crate::update::run_update();
     }
@@ -372,54 +376,138 @@ async fn cmd_ls(a: LsArgs) -> i32 {
         println!("{}", pretty(&serde_json::json!({ "sessions": sessions })));
         return 0;
     }
+    let color =
+        crate::banner::pwned_color_enabled(std::io::IsTerminal::is_terminal(&std::io::stdout()));
     if sessions.is_empty() {
-        println!("no active sessions");
+        if color {
+            println!("{C_MUTED}no active sessions{C_RESET}");
+        } else {
+            println!("no active sessions");
+        }
         return 0;
     }
-    let headers = [
-        "ID",
-        "OS",
-        "USER",
-        "HOST",
-        "SHELL",
-        "PEER",
-        "CMD",
-        "LAST SEEN",
-    ];
-    let rows: Vec<[String; 8]> = sessions
-        .iter()
-        .map(|s| {
-            [
-                s.id.clone(),
-                s.os.clone(),
-                dash(&s.user),
-                dash(&s.host),
-                format!("{}{}", dash(&s.shell), if s.upgraded { "*" } else { "" }),
-                dash(&s.peer),
-                s.commands.to_string(),
-                crate::util::format_utc(s.last_activity),
-            ]
-        })
-        .collect();
-    let mut widths: Vec<usize> = headers.iter().map(|h| h.len()).collect();
-    for r in &rows {
-        for (i, c) in r.iter().enumerate() {
-            widths[i] = widths[i].max(c.chars().count());
+    for (i, s) in sessions.iter().enumerate() {
+        if i > 0 {
+            println!();
         }
-    }
-    let mut line = String::new();
-    for (i, h) in headers.iter().enumerate() {
-        line.push_str(&format!("{:<w$}  ", h, w = widths[i]));
-    }
-    println!("{}", line.trim_end());
-    for r in &rows {
-        let mut line = String::new();
-        for (i, c) in r.iter().enumerate() {
-            line.push_str(&format!("{:<w$}  ", c, w = widths[i]));
-        }
-        println!("{}", line.trim_end());
+        print!("{}", render_session_box(s, color));
     }
     0
+}
+
+// Brand palette (giuskywalkerxyz) for the colored `conch ls` boxes.
+const C_TEAL: &str = "\x1b[38;2;143;245;223m"; // #8ff5df
+const C_GREEN: &str = "\x1b[38;2;61;220;132m"; // #3ddc84
+const C_MUTED: &str = "\x1b[38;2;122;146;139m";
+const C_INK: &str = "\x1b[38;2;237;243;240m";
+const C_RESET: &str = "\x1b[0m";
+
+/// Inner width of a session box (between the corner glyphs).
+const BOX_INNER: usize = 62;
+
+/// Cut `s` to at most `w` characters (with an ellipsis when it had to be shortened).
+fn fit_chars(s: &str, w: usize) -> String {
+    if s.chars().count() <= w {
+        return s.to_string();
+    }
+    if w == 0 {
+        return String::new();
+    }
+    let mut out: String = s.chars().take(w - 1).collect();
+    out.push('…');
+    out
+}
+
+/// One `│ label  value │` row of a session box. `value_color` tints the value (e.g. green for a
+/// live TTY); everything else uses the muted label / ink value pair.
+fn box_row(label: &str, value: &str, value_color: Option<&str>, color: bool) -> String {
+    let value_w = BOX_INNER - 2 - 7;
+    let v = fit_chars(value, value_w);
+    let pad = " ".repeat(value_w.saturating_sub(v.chars().count()));
+    if color {
+        let vc = value_color.unwrap_or(C_INK);
+        format!("{C_TEAL}│{C_RESET} {C_MUTED}{label:<6}{C_RESET} {vc}{v}{C_RESET}{pad} {C_TEAL}│{C_RESET}\n")
+    } else {
+        format!("│ {label:<6} {v}{pad} │\n")
+    }
+}
+
+/// Render one session as a formatted, colored card:
+///
+/// ```text
+/// ╭─ s1 ───────────────────────────────────────────── root@web01 ─╮
+/// │ peer   10.64.142.64:60428                                     │
+/// │ os     unix · shell pty* · tty yes                            │
+/// │ user   root · host web01                                      │
+/// │ cwd    /root                                                  │
+/// │ cmds   12 · rx 4210 B · tx 1180 B                             │
+/// │ seen   2026-12-29T18:20:31Z · connected 2026-12-29T18:19:02Z  │
+/// ╰───────────────────────────────────────────────────────────────╯
+/// ```
+///
+/// `color = false` yields the same box as plain text without ANSI escapes.
+fn render_session_box(s: &SessionInfo, color: bool) -> String {
+    let mut out = String::new();
+    let left = format!("─ {} ", fit_chars(&s.id, 16));
+    let right_full = format!(" {}@{} ", dash(&s.user), dash(&s.host));
+    let avail_right = BOX_INNER.saturating_sub(left.chars().count() + 2);
+    let right = if right_full.chars().count() > avail_right {
+        format!(
+            " {} ",
+            fit_chars(right_full.trim(), avail_right.saturating_sub(2))
+        )
+    } else {
+        right_full
+    };
+    let fill = BOX_INNER.saturating_sub(left.chars().count() + right.chars().count());
+    if color {
+        out.push_str(&format!(
+            "{C_TEAL}╭{left}{}{right}╮{C_RESET}\n",
+            "─".repeat(fill)
+        ));
+    } else {
+        out.push_str(&format!("╭{left}{}{right}╮\n", "─".repeat(fill)));
+    }
+
+    let shell = format!("{}{}", dash(&s.shell), if s.upgraded { "*" } else { "" });
+    let os_line = format!(
+        "{} · shell {shell} · tty {}",
+        dash(&s.os),
+        if s.tty { "yes" } else { "no" }
+    );
+    let os_color = if s.tty { Some(C_GREEN) } else { None };
+    out.push_str(&box_row("peer", &dash(&s.peer), None, color));
+    out.push_str(&box_row("os", &os_line, os_color, color));
+    out.push_str(&box_row(
+        "user",
+        &format!("{} · host {}", dash(&s.user), dash(&s.host)),
+        None,
+        color,
+    ));
+    out.push_str(&box_row("cwd", &dash(&s.cwd), None, color));
+    out.push_str(&box_row(
+        "cmds",
+        &format!("{} · rx {} B · tx {} B", s.commands, s.bytes_rx, s.bytes_tx),
+        None,
+        color,
+    ));
+    out.push_str(&box_row(
+        "seen",
+        &format!(
+            "{} · connected {}",
+            crate::util::format_utc(s.last_activity),
+            crate::util::format_utc(s.connected_at)
+        ),
+        None,
+        color,
+    ));
+
+    if color {
+        out.push_str(&format!("{C_TEAL}╰{}╯{C_RESET}\n", "─".repeat(BOX_INNER)));
+    } else {
+        out.push_str(&format!("╰{}╯\n", "─".repeat(BOX_INNER)));
+    }
+    out
 }
 
 fn dash(s: &str) -> String {
@@ -469,7 +557,26 @@ async fn cmd_enum(a: EnumArgs) -> i32 {
     } else {
         Some(a.checks.clone())
     };
-    let report = match privesc::enumerate(&a.client.client(), &a.session, checks).await {
+    let spinner = if a.json {
+        None
+    } else {
+        crate::progress::Spinner::start(
+            &format!("conch enum {}", a.session),
+            "starting enumeration",
+        )
+    };
+    let stepper = spinner.as_ref().map(|sp| sp.stepper());
+    let on_step = |label: &str| {
+        if let Some(h) = &stepper {
+            h.step(label);
+        }
+    };
+    let result =
+        privesc::enumerate_watched(&a.client.client(), &a.session, checks, Some(&on_step)).await;
+    if let Some(sp) = spinner {
+        sp.finish(None);
+    }
+    let report = match result {
         Ok(r) => r,
         Err(e) => return fail(&e),
     };
@@ -491,7 +598,26 @@ async fn cmd_enum(a: EnumArgs) -> i32 {
 }
 
 async fn cmd_analyze(a: AnalyzeArgs) -> i32 {
-    let report = match privesc::enumerate(&a.client.client(), &a.session, None).await {
+    let spinner = if a.json {
+        None
+    } else {
+        crate::progress::Spinner::start(
+            &format!("conch analyze {}", a.session),
+            "starting enumeration",
+        )
+    };
+    let stepper = spinner.as_ref().map(|sp| sp.stepper());
+    let on_step = |label: &str| {
+        if let Some(h) = &stepper {
+            h.step(label);
+        }
+    };
+    let result =
+        privesc::enumerate_watched(&a.client.client(), &a.session, None, Some(&on_step)).await;
+    if let Some(sp) = spinner {
+        sp.finish(None);
+    }
+    let report = match result {
         Ok(r) => r,
         Err(e) => return fail(&e),
     };
@@ -520,7 +646,21 @@ async fn cmd_root(a: RootArgs) -> i32 {
         opts.verify_timeout_ms = ms.clamp(500, 120_000);
     }
     opts.max_attempts = a.max_attempts.max(1);
-    let esc = match crate::autopwn::escalate(&client, &a.session, &opts).await {
+    // Live spinner + timers on stderr while the escalation runs (never in --json / piped mode).
+    let spinner = if a.json {
+        None
+    } else {
+        crate::progress::Spinner::start(&format!("conch root {}", a.session), "starting")
+    };
+    if let Some(sp) = &spinner {
+        let stepper = sp.stepper();
+        opts.on_step = Some(std::sync::Arc::new(move |label: &str| stepper.step(label)));
+    }
+    let result = crate::autopwn::escalate(&client, &a.session, &opts).await;
+    if let Some(sp) = spinner {
+        sp.finish(None);
+    }
+    let esc = match result {
         Ok(e) => e,
         Err(e) => return fail(&e),
     };
@@ -605,7 +745,21 @@ async fn cmd_upgrade(a: UpgradeArgs) -> i32 {
 
 async fn cmd_report(a: ReportArgs) -> i32 {
     let client = a.client.client();
-    let report = match privesc::enumerate(&client, &a.session, None).await {
+    let spinner = crate::progress::Spinner::start(
+        &format!("conch report {}", a.session),
+        "starting enumeration",
+    );
+    let stepper = spinner.as_ref().map(|sp| sp.stepper());
+    let on_step = |label: &str| {
+        if let Some(h) = &stepper {
+            h.step(label);
+        }
+    };
+    let result = privesc::enumerate_watched(&client, &a.session, None, Some(&on_step)).await;
+    if let Some(sp) = spinner {
+        sp.finish(None);
+    }
+    let report = match result {
         Ok(r) => r,
         Err(e) => return fail(&e),
     };
@@ -1051,6 +1205,114 @@ mod tests {
         a.os = "windows".into();
         a.shell = Some("powershell".into());
         assert_eq!(cmd_payloads(a), 0);
+    }
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                for d in chars.by_ref() {
+                    if d == 'm' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    fn demo_session() -> SessionInfo {
+        SessionInfo {
+            id: "s1".into(),
+            peer: "10.64.142.64:60428".into(),
+            listener: "0.0.0.0:4444".into(),
+            os: "unix".into(),
+            user: "root".into(),
+            host: "billing".into(),
+            cwd: "/root".into(),
+            shell: "pty".into(),
+            tty: true,
+            upgraded: true,
+            connected_at: 1_798_000_000,
+            last_activity: 1_798_000_042,
+            bytes_rx: 4210,
+            bytes_tx: 1180,
+            commands: 12,
+        }
+    }
+
+    #[test]
+    fn ls_session_box_is_aligned_and_colored() {
+        let s = demo_session();
+        let plain = render_session_box(&s, false);
+        let colored = render_session_box(&s, true);
+        assert!(
+            !plain.contains('\x1b'),
+            "plain box must have no ANSI escapes"
+        );
+        // Every line of the box has the same display width (inner width + two corner glyphs).
+        let want = BOX_INNER + 2;
+        for line in plain.lines() {
+            assert_eq!(line.chars().count(), want, "ragged box line: {line:?}");
+        }
+        let lines: Vec<&str> = plain.lines().collect();
+        assert!(
+            lines[0].starts_with("╭─ s1 ─") && lines[0].ends_with(" root@billing ╮"),
+            "{:?}",
+            lines[0]
+        );
+        assert!(lines.last().unwrap().starts_with('╰') && lines.last().unwrap().ends_with('╯'));
+        assert!(plain.contains("peer   10.64.142.64:60428"));
+        assert!(plain.contains("os     unix · shell pty* · tty yes"));
+        assert!(plain.contains("user   root · host billing"));
+        assert!(plain.contains("cwd    /root"));
+        assert!(plain.contains("cmds   12 · rx 4210 B · tx 1180 B"));
+        assert!(
+            plain.contains("seen   2026-12-23T04:27:22Z · connected 2026-12-23T04:26:40Z"),
+            "{plain}"
+        );
+        // Colored variant is the same box with SGR escapes only.
+        assert_eq!(strip_ansi(&colored), plain);
+        assert!(colored.contains(C_TEAL) && colored.contains(C_GREEN) && colored.contains(C_MUTED));
+        // A long value is cut with an ellipsis instead of breaking the border.
+        let mut long = s.clone();
+        long.cwd = format!("/{}", "very-long-directory/".repeat(10));
+        long.user = "a-very-long-user-name-that-does-not-fit-in-the-header".into();
+        let boxed = render_session_box(&long, false);
+        for line in boxed.lines() {
+            assert_eq!(
+                line.chars().count(),
+                want,
+                "ragged box line after truncation: {line:?}"
+            );
+        }
+        assert!(boxed.contains('…'));
+        // A session without a TTY / user still renders cleanly.
+        let mut bare = SessionInfo {
+            id: "s2".into(),
+            ..Default::default()
+        };
+        bare.shell = "basic".into();
+        let boxed = render_session_box(&bare, true);
+        assert_eq!(
+            strip_ansi(&boxed),
+            render_session_box(&bare, false),
+            "colored and plain boxes must match"
+        );
+        assert!(boxed.contains("shell basic · tty no"), "{boxed}");
+    }
+
+    #[test]
+    fn fit_chars_truncates_with_ellipsis() {
+        assert_eq!(fit_chars("abc", 5), "abc");
+        assert_eq!(fit_chars("abcde", 5), "abcde");
+        assert_eq!(fit_chars("abcdef", 5), "abcd…");
+        assert_eq!(fit_chars("abcdef", 1), "…");
+        assert_eq!(fit_chars("abcdef", 0), "");
     }
 
     #[tokio::test]

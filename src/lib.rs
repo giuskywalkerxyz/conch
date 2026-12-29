@@ -9,6 +9,7 @@
 //! * [`cli`] — command-line front end.
 //! * [`banner`] — colored startup wordmark printed to stderr.
 //! * [`update`] — `conch --update`: rebuild the binary from the latest pushed release.
+//! * [`progress`] — single-line spinner + timer for long-running CLI actions.
 
 pub mod autopwn;
 pub mod banner;
@@ -18,6 +19,7 @@ pub mod handler;
 pub mod mcp;
 pub mod payloads;
 pub mod privesc;
+pub mod progress;
 pub mod protocol;
 pub mod update;
 pub mod util;

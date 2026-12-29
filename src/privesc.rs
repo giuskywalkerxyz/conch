@@ -222,6 +222,18 @@ pub async fn enumerate(
     session: &str,
     checks: Option<Vec<String>>,
 ) -> Result<EnumReport, String> {
+    enumerate_watched(client, session, checks, None).await
+}
+
+/// Like [`enumerate`], optionally reporting progress: `on_step` is called before every check
+/// (`check 2/13 · Sudo rules and version`) and before a timed-out check is retried, so a CLI can
+/// show a live spinner/timer instead of appearing to hang.
+pub async fn enumerate_watched(
+    client: &ControlClient,
+    session: &str,
+    checks: Option<Vec<String>>,
+    on_step: Option<&(dyn Fn(&str) + Send + Sync)>,
+) -> Result<EnumReport, String> {
     let selected: Vec<&CheckDef> = match checks {
         None => CHECKS.iter().collect(),
         Some(names) => {
@@ -268,6 +280,14 @@ pub async fn enumerate(
 
     let mut results: Vec<CheckResult> = Vec::with_capacity(selected.len());
     for (idx, def) in selected.iter().enumerate() {
+        if let Some(step) = on_step {
+            step(&format!(
+                "check {}/{} · {}",
+                idx + 1,
+                selected.len(),
+                def.title
+            ));
+        }
         let started = Instant::now();
         match client.run(session, def.command, Some(def.timeout_ms)).await {
             Ok(run) => {
@@ -301,6 +321,19 @@ pub async fn enumerate(
     // findings left the summary without vectors on the first `conch root` run. The retry's Run
     // queues behind the still-running command on the target and its capture is delimited by
     // fresh sentinels, so late output from the first attempt cannot leak into it.
+    let timed_out: Vec<String> = results
+        .iter()
+        .filter(|r| r.status == "timeout")
+        .map(|r| r.id.clone())
+        .collect();
+    if !timed_out.is_empty() {
+        if let Some(step) = on_step {
+            step(&format!(
+                "retrying timed-out check(s): {}",
+                timed_out.join(", ")
+            ));
+        }
+    }
     for result in results.iter_mut() {
         if result.status != "timeout" {
             continue;
