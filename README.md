@@ -52,7 +52,7 @@ Run `conch help` for the full command reference; `--quiet` silences the startup 
 diagrams and the brand kit live in [`docs/`](docs/).
 
 <p align="center">
-  <img src="docs/demo/conch-demo.gif" alt="conch catching a reverse shell in a split terminal and upgrading it to a full TTY" width="100%">
+  <img src="docs/demo/conch-demo.gif" alt="conch listing a caught www-data reverse shell, ranking privilege-escalation paths, and auto-escalating the session to root" width="100%">
 </p>
 
 ## Authorized use only
