@@ -753,3 +753,66 @@ fn mcp_stdio_end_to_end_against_a_live_handler() {
     let r = mcp.call("tools/call", json!({ "arguments": {} }));
     assert_eq!(r["error"]["code"], -32602);
 }
+
+/// Bare `conch` (no flags, no subcommand): the CONCH wordmark figlet is shown on a terminal,
+/// followed by the normal help text, and the exit status stays 0. When stderr is piped the
+/// banner is skipped so scripts see only plain help with no ANSI escapes.
+#[test]
+fn bare_conch_shows_the_wordmark_on_a_tty_and_plain_help_when_piped() {
+    // Piped stderr: plain help, no banner art, no escape sequences.
+    let o = Command::new(bin())
+        .stdin(Stdio::null())
+        .output()
+        .expect("run bare conch");
+    assert!(o.status.success(), "bare conch failed: {:?}", o.status);
+    let e = err(&o);
+    assert!(e.contains("Usage: conch"), "stderr: {e}");
+    assert!(
+        !e.contains("██████╗") && !e.contains('\x1b'),
+        "piped help must not carry the banner: {e:?}"
+    );
+
+    // On a real pseudo-terminal the banner comes first, then the help.
+    let py = r#"
+import os, pty, select, subprocess, sys, time
+binp = sys.argv[1]
+master, slave = pty.openpty()
+p = subprocess.Popen([binp], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+os.close(slave)
+buf = b""
+deadline = time.time() + 15
+while time.time() < deadline:
+    r, _, _ = select.select([master], [], [], 0.2)
+    if r:
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+    elif p.poll() is not None:
+        break
+rc = p.wait(timeout=10)
+os.close(master)
+text = buf.decode(errors="replace")
+wordmark = text.find("\u2588\u2588\u2588\u2588\u2588\u2588\u2557 \u2588\u2588\u2588\u2588\u2588\u2588\u2557 \u2588\u2588\u2588\u2557   \u2588\u2588\u2557 \u2588\u2588\u2588\u2588\u2588\u2588\u2557\u2588\u2588\u2557  \u2588\u2588\u2557")
+tagline = text.find("AI-native reverse shell handler")
+usage = text.find("Usage: conch")
+print("RC", rc)
+print("WORDMARK", wordmark != -1)
+print("ORDER", wordmark != -1 and tagline > wordmark and usage > tagline)
+print("SUBCOMMANDS", "listen" in text and "root" in text and "mcp" in text)
+"#;
+    let o = Command::new("python3")
+        .args(["-c", py, bin()])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run python3 pty driver");
+    assert!(o.status.success(), "pty driver failed: {}", err(&o));
+    let so = out(&o);
+    assert!(so.contains("RC 0"), "driver output: {so}\n{}", err(&o));
+    assert!(so.contains("WORDMARK True"), "driver output: {so}");
+    assert!(so.contains("ORDER True"), "driver output: {so}");
+    assert!(so.contains("SUBCOMMANDS True"), "driver output: {so}");
+}

@@ -1,6 +1,7 @@
 //! Colored figlet banners.
 //!
-//! * `conch listen` prints the teal→green `conch` wordmark ([`print_startup`]).
+//! * Bare `conch` (no arguments) and `conch listen` print the teal→green `conch` wordmark
+//!   ([`print_startup`]).
 //! * `conch root` prints its own red `ROOT` figlet ([`print_root_banner`]) — a different font and
 //!   palette from the listen banner — and the `PWNED` figlet ([`print_pwned`]) once root is
 //!   actually obtained.

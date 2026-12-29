@@ -7,6 +7,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Running `conch` with no arguments prints the CONCH wordmark figlet (the teal->green `conch`
+  banner with tagline and version) above the help text on a terminal, exit code 0. Piped or
+  redirected help stays plain with no ANSI escapes, and `conch --help` / `conch version` show no
+  banner.
 - `conch root` has its own banner: a red `ROOT` figlet (classic figlet "Standard" typeface, accent
   red -> deep blade red) with the caption `)))  ROOT · autonomous privilege escalation  █`. It is
   different from the teal->green `conch` wordmark printed by `conch listen` and from the `PWNED`

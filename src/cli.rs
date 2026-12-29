@@ -272,6 +272,12 @@ struct PayloadsArgs {
 
 /// Entry point called by `main`. Returns the process exit code.
 pub async fn run(args: Vec<String>) -> i32 {
+    // Bare `conch` (no arguments at all) opens with the CONCH wordmark, then the help text.
+    // Like every other banner it is written to stderr and only on a terminal, so piped or
+    // redirected help output stays plain text.
+    if args.is_empty() {
+        crate::banner::print_startup(false);
+    }
     let argv = std::iter::once("conch".to_string()).chain(args);
     let cli = match Cli::try_parse_from(argv) {
         Ok(c) => c,
@@ -287,9 +293,9 @@ pub async fn run(args: Vec<String>) -> i32 {
             };
         }
     };
-    // Each banner belongs to one command: `conch listen` shows the CONCH wordmark, `conch root`
-    // shows its own red ROOT figlet (and the PWNED figlet once root is obtained); every other
-    // subcommand prints just its own output (plus its spinner while it works).
+    // Each banner belongs to one command: `conch` with no arguments and `conch listen` show the
+    // CONCH wordmark, `conch root` shows its own red ROOT figlet (and the PWNED figlet once root
+    // is obtained); every other subcommand prints just its own output (plus its spinner).
     match cli.command.as_ref() {
         Some(Commands::Listen(_)) => crate::banner::print_startup(cli.quiet),
         Some(Commands::Root(a)) if !a.json => crate::banner::print_root_banner(cli.quiet),
