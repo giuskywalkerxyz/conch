@@ -772,37 +772,46 @@ fn bare_conch_shows_the_wordmark_on_a_tty_and_plain_help_when_piped() {
         "piped help must not carry the banner: {e:?}"
     );
 
-    // On a real pseudo-terminal the banner comes first, then the help.
+    // On a real pseudo-terminal the banner comes first, then the help. Drain the master until
+    // the child closes the slave (read returns EIO on Linux, EOF on macOS) so slow CI runners
+    // never cut the capture short.
     let py = r#"
-import os, pty, select, subprocess, sys, time
+import os, pty, re, select, subprocess, sys, time
 binp = sys.argv[1]
 master, slave = pty.openpty()
 p = subprocess.Popen([binp], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
 os.close(slave)
 buf = b""
-deadline = time.time() + 15
+deadline = time.time() + 20
 while time.time() < deadline:
-    r, _, _ = select.select([master], [], [], 0.2)
-    if r:
-        try:
-            chunk = os.read(master, 65536)
-        except OSError:
-            break
-        if not chunk:
-            break
-        buf += chunk
-    elif p.poll() is not None:
+    r, _, _ = select.select([master], [], [], 0.5)
+    if not r:
+        continue
+    try:
+        chunk = os.read(master, 65536)
+    except OSError:
         break
+    if not chunk:
+        break
+    buf += chunk
 rc = p.wait(timeout=10)
 os.close(master)
-text = buf.decode(errors="replace")
+raw = buf.decode(errors="replace")
+# clap colorizes the help headings when TERM names a color terminal (as on CI runners),
+# which splits words like "Usage: conch" with SGR escapes: strip them before matching.
+text = re.sub("\x1b\\[[0-9;]*m", "", raw)
 wordmark = text.find("\u2588\u2588\u2588\u2588\u2588\u2588\u2557 \u2588\u2588\u2588\u2588\u2588\u2588\u2557 \u2588\u2588\u2588\u2557   \u2588\u2588\u2557 \u2588\u2588\u2588\u2588\u2588\u2588\u2557\u2588\u2588\u2557  \u2588\u2588\u2557")
 tagline = text.find("AI-native reverse shell handler")
 usage = text.find("Usage: conch")
+ok = wordmark != -1 and tagline > wordmark and usage > tagline
 print("RC", rc)
 print("WORDMARK", wordmark != -1)
-print("ORDER", wordmark != -1 and tagline > wordmark and usage > tagline)
+print("ORDER", ok)
 print("SUBCOMMANDS", "listen" in text and "root" in text and "mcp" in text)
+print("COLOR", "\x1b[38;2;143;245;223m" in raw and "\x1b[38;2;61;220;132m" in raw)
+if not ok:
+    print("POSITIONS", wordmark, tagline, usage, len(text))
+    print("TEXT", repr(raw))
 "#;
     let o = Command::new("python3")
         .args(["-c", py, bin()])
@@ -815,4 +824,5 @@ print("SUBCOMMANDS", "listen" in text and "root" in text and "mcp" in text)
     assert!(so.contains("WORDMARK True"), "driver output: {so}");
     assert!(so.contains("ORDER True"), "driver output: {so}");
     assert!(so.contains("SUBCOMMANDS True"), "driver output: {so}");
+    assert!(so.contains("COLOR True"), "driver output: {so}");
 }
