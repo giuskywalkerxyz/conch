@@ -7,6 +7,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **fail2ban-client sudo privesc.** A `(ALL) NOPASSWD: /usr/bin/fail2ban-client` rule is now in the
+  analyze knowledge base (high confidence) and in the autonomous root engine: it writes a config
+  dir whose jail `actionstart` runs as root, restarts `fail2ban-client -c <dir> -v restart` to prove
+  `id` -> `uid=0(root)` and leave a SUID bash copy, then execs it as the root shell (normalised to
+  uid=0 and upgraded to a full bash TTY). The session's `user` is refreshed after a PTY upgrade so
+  `conch ls` shows the root shell. Verified on Ubuntu with fail2ban 0.11.2.
 - **Root shells are full TTYs.** After `conch root` or `conch listen --auto-root` obtains root, the
   handler runs its PTY upgrade inside the new root shell: an existing PTY whose shell was replaced
   by a rootify recipe (e.g. `/bin/sh`) is re-exec'd as interactive `bash` on the same PTY, and a

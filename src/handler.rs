@@ -851,6 +851,22 @@ async fn mark_pty(session: &Session, upgraded: bool) {
             Duration::from_millis(TTY_CHECK_TIMEOUT_MS),
         )
         .await;
+    // The shell that was just upgraded may be a root shell (conch root / --auto-root upgrade the
+    // root shell in place): refresh the user name so `conch ls` / `get` show who owns it now.
+    if let Ok(who) = session
+        .run_locked("id -un 2>/dev/null", Duration::from_millis(3000))
+        .await
+    {
+        let name = who.output.lines().next().unwrap_or("").trim();
+        if !who.timed_out
+            && !name.is_empty()
+            && name.len() <= 64
+            && !name.chars().any(char::is_whitespace)
+        {
+            let name = name.to_string();
+            session.update_info(|info| info.user = name);
+        }
+    }
     session.update_info(|info| {
         info.tty = true;
         info.shell = "pty".into();
