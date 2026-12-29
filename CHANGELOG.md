@@ -7,6 +7,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `conch root <SESSION>` now drops you straight into the root shell: after a successful escalation it
+  attaches to the session interactively (same raw relay as `conch attach`, `Ctrl-]` detaches). Use
+  `--no-attach` (or `--json`) to only print the report. SUID python/perl rootify recipes and a
+  post-rootify normalisation step now call `setgid(0)` + `setuid(0)`, so the resulting shell is a real
+  `uid=0(root)` shell instead of only `euid=0(root)`.
+- `conch --update` rebuilds the binary from the latest release tag pushed to the repository: it finds
+  the source checkout (or clones into `~/.conch/src`), resolves the newest `vX.Y.Z` tag with
+  `git ls-remote --tags`, fetches it, runs `cargo build --release --locked` and installs the fresh
+  binary over the running executable.
 - **Full-TTY upgrade for every Unix shell.** The connect-time upgrade now prefers `bash`, forces a
   usable `TERM` (`xterm-256color` instead of `dumb`), tries python3/python → `script` → busybox
   `script` → `socat`, and falls back to an embedded static PTY helper (`src/pty/`, x86_64 + aarch64)

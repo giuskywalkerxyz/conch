@@ -40,8 +40,11 @@ struct Cli {
     /// Suppress the startup banner (also skipped automatically when stderr is not a terminal)
     #[arg(short, long, global = true)]
     quiet: bool,
+    /// Rebuild the binary from the latest release pushed to GitHub, then exit
+    #[arg(long, global = true)]
+    update: bool,
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -190,6 +193,9 @@ struct RootArgs {
     /// Maximum number of exploit candidates to execute
     #[arg(long, value_name = "N", default_value_t = 40)]
     max_attempts: usize,
+    /// Do not attach to the root shell after escalating (only print the report)
+    #[arg(long)]
+    no_attach: bool,
     #[command(flatten)]
     client: ClientArgs,
 }
@@ -282,7 +288,18 @@ pub async fn run(args: Vec<String>) -> i32 {
         }
     };
     crate::banner::print_startup(cli.quiet);
-    dispatch(cli.command).await
+    if cli.update {
+        return crate::update::run_update();
+    }
+    match cli.command {
+        Some(cmd) => dispatch(cmd).await,
+        None => {
+            use clap::CommandFactory;
+            let _ = Cli::command().print_help();
+            println!();
+            0
+        }
+    }
 }
 
 async fn dispatch(command: Commands) -> i32 {
@@ -521,11 +538,30 @@ async fn cmd_root(a: RootArgs) -> i32 {
             println!("\nJSON escalation written to {}", out.display());
         }
     }
-    if esc.root {
-        0
-    } else {
-        1
+    if !esc.root {
+        return 1;
     }
+    // Drop the operator straight into the root shell: after a successful escalation attach to the
+    // session interactively (same raw relay as `conch attach`, detach with Ctrl-]). Only when
+    // both ends are a terminal and not in machine-output mode; `--no-attach` skips it.
+    let interactive = !a.json
+        && !a.no_attach
+        && std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && std::io::IsTerminal::is_terminal(&std::io::stdout());
+    if interactive && esc.session_root {
+        println!(
+            "\n[conch] dropping into the root shell on {} — press Ctrl-] to detach\n",
+            a.session
+        );
+        if let Err(e) = a.client.client().attach(&a.session).await {
+            return fail(&e);
+        }
+    } else if interactive && !esc.session_root {
+        eprintln!(
+            "\n[conch] root was verified but the session shell is not root — not attaching (see notes)"
+        );
+    }
+    0
 }
 
 async fn cmd_upgrade(a: UpgradeArgs) -> i32 {
@@ -694,7 +730,7 @@ mod tests {
     #[test]
     fn parses_every_subcommand_with_spec_defaults() {
         let cli = parse(&["listen"]).unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Listen(a) => {
                 assert_eq!(a.listen, vec!["0.0.0.0:4444".to_string()]);
                 assert_eq!(a.control, "127.0.0.1:31337");
@@ -717,7 +753,7 @@ mod tests {
             "--no-upgrade",
         ])
         .unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Listen(a) => {
                 assert_eq!(
                     a.listen,
@@ -730,7 +766,7 @@ mod tests {
             other => panic!("wrong variant: {other:?}"),
         }
 
-        match parse(&["ls"]).unwrap().command {
+        match parse(&["ls"]).unwrap().command.unwrap() {
             Commands::Ls(a) => {
                 assert!(!a.json);
                 assert_eq!(a.client.connect, default_addr());
@@ -740,6 +776,7 @@ mod tests {
         match parse(&["ls", "--json", "--connect", "127.0.0.1:9"])
             .unwrap()
             .command
+            .unwrap()
         {
             Commands::Ls(a) => {
                 assert!(a.json);
@@ -750,6 +787,7 @@ mod tests {
         match parse(&["run", "s1", "id -a", "--timeout-ms", "2500", "--json"])
             .unwrap()
             .command
+            .unwrap()
         {
             Commands::Run(a) => {
                 assert_eq!(a.session, "s1");
@@ -759,11 +797,15 @@ mod tests {
             }
             other => panic!("wrong variant: {other:?}"),
         }
-        match parse(&["attach", "s1"]).unwrap().command {
+        match parse(&["attach", "s1"]).unwrap().command.unwrap() {
             Commands::Attach(a) => assert_eq!(a.session, "s1"),
             other => panic!("wrong variant: {other:?}"),
         }
-        match parse(&["read", "s2", "--lines", "20"]).unwrap().command {
+        match parse(&["read", "s2", "--lines", "20"])
+            .unwrap()
+            .command
+            .unwrap()
+        {
             Commands::Read(a) => {
                 assert_eq!(a.session, "s2");
                 assert_eq!(a.lines, Some(20));
@@ -781,6 +823,7 @@ mod tests {
         ])
         .unwrap()
         .command
+        .unwrap()
         {
             Commands::Enum(a) => {
                 assert_eq!(a.checks, vec!["identity".to_string(), "sudo".to_string()]);
@@ -792,6 +835,7 @@ mod tests {
         match parse(&["analyze", "s1", "--out", "/tmp/a.json"])
             .unwrap()
             .command
+            .unwrap()
         {
             Commands::Analyze(a) => {
                 assert!(!a.json);
@@ -802,6 +846,7 @@ mod tests {
         match parse(&["upload", "s1", "/tmp/l", "/tmp/r"])
             .unwrap()
             .command
+            .unwrap()
         {
             Commands::Upload(a) => {
                 assert_eq!(
@@ -814,6 +859,7 @@ mod tests {
         match parse(&["download", "s1", "/tmp/r", "/tmp/l"])
             .unwrap()
             .command
+            .unwrap()
         {
             Commands::Download(a) => {
                 assert_eq!(
@@ -826,6 +872,7 @@ mod tests {
         match parse(&["report", "s1", "--out", "/tmp/r.md"])
             .unwrap()
             .command
+            .unwrap()
         {
             Commands::Report(a) => {
                 assert_eq!(a.session, "s1");
@@ -833,13 +880,14 @@ mod tests {
             }
             other => panic!("wrong variant: {other:?}"),
         }
-        match parse(&["kill", "s1"]).unwrap().command {
+        match parse(&["kill", "s1"]).unwrap().command.unwrap() {
             Commands::Kill(a) => assert_eq!(a.session, "s1"),
             other => panic!("wrong variant: {other:?}"),
         }
         match parse(&["payloads", "--host", "10.10.14.5", "--port", "4444"])
             .unwrap()
             .command
+            .unwrap()
         {
             Commands::Payloads(a) => {
                 assert_eq!(a.host, "10.10.14.5");
@@ -854,6 +902,7 @@ mod tests {
         ])
         .unwrap()
         .command
+        .unwrap()
         {
             Commands::Payloads(a) => {
                 assert_eq!(a.os, "unix");
@@ -864,16 +913,79 @@ mod tests {
         match parse(&["mcp", "--connect", "127.0.0.1:31338"])
             .unwrap()
             .command
+            .unwrap()
         {
             Commands::Mcp(a) => assert_eq!(a.connect, "127.0.0.1:31338"),
             other => panic!("wrong variant: {other:?}"),
         }
         assert!(matches!(
-            parse(&["version"]).unwrap().command,
+            parse(&["version"]).unwrap().command.unwrap(),
             Commands::Version
         ));
         // `help` is clap's built-in help subcommand.
         assert!(parse(&["help"]).is_err());
+    }
+
+    #[test]
+    fn update_flag_works_without_a_subcommand_and_anywhere() {
+        let cli = parse(&["--update"]).unwrap();
+        assert!(cli.update);
+        assert!(cli.command.is_none());
+        assert!(parse(&["--update", "--quiet"]).unwrap().update);
+        let cli = parse(&["root", "s1", "--update"]).unwrap();
+        assert!(cli.update);
+        assert!(matches!(cli.command, Some(Commands::Root(_))));
+        assert!(!parse(&["ls"]).unwrap().update);
+    }
+
+    #[test]
+    fn root_args_support_no_attach_and_limits() {
+        match parse(&["root", "s1"]).unwrap().command.unwrap() {
+            Commands::Root(a) => {
+                assert_eq!(a.session, "s1");
+                assert!(!a.json);
+                assert!(!a.no_attach);
+                assert_eq!(a.max_attempts, 40);
+                assert_eq!(a.timeout_ms, None);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+        match parse(&[
+            "root",
+            "s2",
+            "--no-attach",
+            "--json",
+            "--max-attempts",
+            "5",
+            "--timeout-ms",
+            "3000",
+            "--out",
+            "/tmp/r.json",
+        ])
+        .unwrap()
+        .command
+        .unwrap()
+        {
+            Commands::Root(a) => {
+                assert!(a.no_attach);
+                assert!(a.json);
+                assert_eq!(a.max_attempts, 5);
+                assert_eq!(a.timeout_ms, Some(3000));
+                assert_eq!(a.out, Some(PathBuf::from("/tmp/r.json")));
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+        match parse(&["upgrade", "s1", "--json"])
+            .unwrap()
+            .command
+            .unwrap()
+        {
+            Commands::Upgrade(a) => {
+                assert_eq!(a.session, "s1");
+                assert!(a.json);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
     }
 
     #[test]
