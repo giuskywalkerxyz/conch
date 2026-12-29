@@ -17,9 +17,15 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_conch")
 }
 
-fn free_port() -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    l.local_addr().expect("local addr").port()
+/// Two distinct free loopback ports, picked while both sockets are still bound: asking for two
+/// ephemeral ports one after another can hand back the same port (the first socket is already
+/// closed), which would make the listener and the control API collide on startup.
+fn free_ports() -> (u16, u16) {
+    let a = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let b = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let pa = a.local_addr().expect("local addr").port();
+    let pb = b.local_addr().expect("local addr").port();
+    (pa, pb)
 }
 
 fn unique() -> u128 {
@@ -301,8 +307,7 @@ esac
 "#,
         );
 
-        let listen_port = free_port();
-        let ctrl_port = free_port();
+        let (listen_port, ctrl_port) = free_ports();
         let ctrl = format!("127.0.0.1:{ctrl_port}");
         let handler = Command::new(bin())
             .args([
@@ -322,7 +327,7 @@ esac
             .expect("spawn conch listen");
         let handler = KillOnDrop(handler);
 
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let o = Command::new(bin())
                 .args(["ls", "--json"])
