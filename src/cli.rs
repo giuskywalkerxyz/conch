@@ -60,6 +60,10 @@ enum Commands {
     Enum(EnumArgs),
     /// Enumerate and rank privilege-escalation candidates
     Analyze(AnalyzeArgs),
+    /// Autonomously escalate to root: enumerate, execute exploit candidates and get a root shell
+    Root(RootArgs),
+    /// Retry the full-TTY (PTY) upgrade of a session
+    Upgrade(UpgradeArgs),
     /// Upload a local file to a session
     Upload(UploadArgs),
     /// Download a remote file from a session
@@ -90,6 +94,9 @@ struct ListenArgs {
     /// Disable the automatic PTY upgrade of Unix shells
     #[arg(long = "no-upgrade")]
     no_upgrade: bool,
+    /// Autonomously escalate every new Unix session to root on connect
+    #[arg(long = "auto-root")]
+    auto_root: bool,
 }
 
 #[derive(Args, Debug)]
@@ -163,6 +170,37 @@ struct AnalyzeArgs {
     /// Also write the JSON analysis to this file
     #[arg(long, value_name = "FILE")]
     out: Option<PathBuf>,
+    #[command(flatten)]
+    client: ClientArgs,
+}
+
+#[derive(Args, Debug)]
+struct RootArgs {
+    /// Session id (e.g. s1)
+    session: String,
+    /// Print machine-readable JSON
+    #[arg(long)]
+    json: bool,
+    /// Also write the JSON escalation report to this file
+    #[arg(long, value_name = "FILE")]
+    out: Option<PathBuf>,
+    /// Per-attempt verification timeout in milliseconds (500-120000)
+    #[arg(long, value_name = "N")]
+    timeout_ms: Option<u64>,
+    /// Maximum number of exploit candidates to execute
+    #[arg(long, value_name = "N", default_value_t = 40)]
+    max_attempts: usize,
+    #[command(flatten)]
+    client: ClientArgs,
+}
+
+#[derive(Args, Debug)]
+struct UpgradeArgs {
+    /// Session id (e.g. s1)
+    session: String,
+    /// Print machine-readable JSON
+    #[arg(long)]
+    json: bool,
     #[command(flatten)]
     client: ClientArgs,
 }
@@ -255,6 +293,7 @@ async fn dispatch(command: Commands) -> i32 {
                 control: a.control,
                 log_dir: a.log_dir,
                 auto_upgrade: !a.no_upgrade,
+                auto_root: a.auto_root,
             };
             match run_listener(cfg).await {
                 Ok(()) => 0,
@@ -270,6 +309,8 @@ async fn dispatch(command: Commands) -> i32 {
         Commands::Read(a) => cmd_read(a).await,
         Commands::Enum(a) => cmd_enum(a).await,
         Commands::Analyze(a) => cmd_analyze(a).await,
+        Commands::Root(a) => cmd_root(a).await,
+        Commands::Upgrade(a) => cmd_upgrade(a).await,
         Commands::Upload(a) => cmd_upload(a).await,
         Commands::Download(a) => cmd_download(a).await,
         Commands::Report(a) => cmd_report(a).await,
@@ -453,6 +494,69 @@ async fn cmd_analyze(a: AnalyzeArgs) -> i32 {
         }
     }
     0
+}
+
+async fn cmd_root(a: RootArgs) -> i32 {
+    let client = a.client.client();
+    let mut opts = crate::autopwn::EscalateOptions::default();
+    if let Some(ms) = a.timeout_ms {
+        opts.verify_timeout_ms = ms.clamp(500, 120_000);
+    }
+    opts.max_attempts = a.max_attempts.max(1);
+    let esc = match crate::autopwn::escalate(&client, &a.session, &opts).await {
+        Ok(e) => e,
+        Err(e) => return fail(&e),
+    };
+    let json = pretty(&esc);
+    if let Some(out) = &a.out {
+        if let Err(e) = write_out(out, &ensure_newline(&json)) {
+            return fail(&e);
+        }
+    }
+    if a.json {
+        println!("{json}");
+    } else {
+        print!("{}", crate::autopwn::render_escalation_human(&esc));
+        if let Some(out) = &a.out {
+            println!("\nJSON escalation written to {}", out.display());
+        }
+    }
+    if esc.root {
+        0
+    } else {
+        1
+    }
+}
+
+async fn cmd_upgrade(a: UpgradeArgs) -> i32 {
+    match a.client.client().upgrade(&a.session).await {
+        Ok(v) => {
+            if a.json {
+                println!("{}", pretty(&v));
+                0
+            } else {
+                let tty = v.get("tty").and_then(|x| x.as_bool()).unwrap_or(false);
+                let upgraded = v.get("upgraded").and_then(|x| x.as_bool()).unwrap_or(false);
+                let shell = v.get("shell").and_then(|x| x.as_str()).unwrap_or("?");
+                if tty {
+                    println!(
+                        "{} is a full TTY (shell: {shell}, {}).",
+                        a.session,
+                        if upgraded {
+                            "upgraded now"
+                        } else {
+                            "was already a TTY"
+                        }
+                    );
+                    0
+                } else {
+                    eprintln!("conch: {} is still a basic shell (no PTY launcher available on the target)", a.session);
+                    1
+                }
+            }
+        }
+        Err(e) => fail(&e),
+    }
 }
 
 async fn cmd_report(a: ReportArgs) -> i32 {

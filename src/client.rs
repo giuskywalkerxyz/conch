@@ -214,6 +214,54 @@ impl ControlClient {
         .await
     }
 
+    /// `Upgrade` → force a full-TTY upgrade attempt and return the resulting session state.
+    pub async fn upgrade(&self, session: &str) -> Result<Value, String> {
+        self.call(&ControlRequest::Upgrade {
+            session: session.to_string(),
+        })
+        .await
+    }
+
+    /// `Resize` → set the target PTY size (`stty rows R cols C`).
+    pub async fn resize(&self, session: &str, rows: u16, cols: u16) -> Result<Value, String> {
+        self.call(&ControlRequest::Resize {
+            session: session.to_string(),
+            rows,
+            cols,
+        })
+        .await
+    }
+
+    /// Push the local terminal size to a session's PTY (best effort; opens a short-lived
+    /// control connection so it can be called from the attach relay loop).
+    pub async fn push_resize(&self, session: &str, rows: u16, cols: u16) {
+        let req = ControlRequest::Resize {
+            session: session.to_string(),
+            rows,
+            cols,
+        };
+        if let Ok(Ok(mut stream)) =
+            tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&self.addr)).await
+        {
+            let mut line = match serde_json::to_string(&req) {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            line.push('\n');
+            if stream.write_all(line.as_bytes()).await.is_err() {
+                return;
+            }
+            let _ = stream.flush().await;
+            let mut rd = BufReader::new(stream);
+            let mut resp = Vec::new();
+            let _ = tokio::time::timeout(
+                Duration::from_secs(6),
+                read_bounded_line(&mut rd, &mut resp),
+            )
+            .await;
+        }
+    }
+
     /// `Attach`: switch the control connection to a raw interactive relay with `session`.
     ///
     /// * Reads and validates the acknowledgement line first.
@@ -258,7 +306,7 @@ impl ControlClient {
         if !tty {
             relay_plain(rd, wr).await
         } else {
-            relay_tty(rd, wr).await
+            relay_tty(rd, wr, &self.addr, session).await
         }
     }
 }
@@ -456,10 +504,12 @@ async fn relay_plain(
 async fn relay_tty(
     mut rd: BufReader<tokio::net::tcp::OwnedReadHalf>,
     mut wr: tokio::net::tcp::OwnedWriteHalf,
+    ctrl_addr: &str,
+    session: &str,
 ) -> Result<(), String> {
     crossterm::terminal::enable_raw_mode()
         .map_err(|e| format!("could not enable terminal raw mode: {e}"))?;
-    let result = relay_tty_inner(&mut rd, &mut wr).await;
+    let result = relay_tty_inner(&mut rd, &mut wr, ctrl_addr, session).await;
     let restore = crossterm::terminal::disable_raw_mode();
     match (result, restore) {
         (Err(e), _) => Err(e),
@@ -471,14 +521,33 @@ async fn relay_tty(
 async fn relay_tty_inner(
     rd: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
     wr: &mut tokio::net::tcp::OwnedWriteHalf,
+    ctrl_addr: &str,
+    session: &str,
 ) -> Result<(), String> {
     let mut out = tokio::io::stdout();
     let mut stdin = tokio::io::stdin();
     let mut in_buf = [0u8; 4096];
     let mut out_buf = [0u8; 8192];
+    // Sync the target PTY with the operator's real terminal: push the current size now and
+    // whenever the local window changes while attached.
+    let resize_client = ControlClient::new(ctrl_addr.to_string());
+    let mut last_size = crossterm::terminal::size().ok();
+    if let Some((cols, rows)) = last_size {
+        resize_client.push_resize(session, rows, cols).await;
+    }
+    let mut resize_tick = tokio::time::interval(Duration::from_millis(300));
+    resize_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             biased;
+            _ = resize_tick.tick() => {
+                if let Ok((cols, rows)) = crossterm::terminal::size() {
+                    if Some((cols, rows)) != last_size {
+                        last_size = Some((cols, rows));
+                        resize_client.push_resize(session, rows, cols).await;
+                    }
+                }
+            }
             r = rd.read(&mut out_buf) => {
                 let n = r.map_err(|e| format!("read from session: {e}"))?;
                 if n == 0 {

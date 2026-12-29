@@ -234,6 +234,29 @@ impl McpServer {
                 let structured = serde_json::to_value(&analysis).map_err(|e| e.to_string())?;
                 Ok((text, Some(structured)))
             }
+            "get_root" => {
+                let session = req_str(args, "session")?;
+                let refresh = args
+                    .get("refresh")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if refresh || !self.cache.contains_key(&session) {
+                    let report = privesc::enumerate(&self.client, &session, None).await?;
+                    self.cache.insert(session.clone(), report);
+                }
+                let report = self
+                    .cache
+                    .get(&session)
+                    .ok_or_else(|| "no cached enumeration for session".to_string())?
+                    .clone();
+                let opts = crate::autopwn::EscalateOptions::default();
+                let esc =
+                    crate::autopwn::escalate_with_report(&self.client, &session, &report, &opts)
+                        .await?;
+                let text = crate::autopwn::render_escalation_human(&esc);
+                let structured = serde_json::to_value(&esc).map_err(|e| e.to_string())?;
+                Ok((text, Some(structured)))
+            }
             "session_report" => {
                 let session = req_str(args, "session")?;
                 if !self.cache.contains_key(&session) {
@@ -330,7 +353,7 @@ fn initialize_result(params: &Value) -> Value {
         "protocolVersion": protocol,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": NAME, "version": VERSION },
-        "instructions": "conch reverse-shell handler. Call list_sessions to find live shells, run_command to execute commands, enumerate + analyze_privesc for AI-assisted privilege escalation, and session_report for a Markdown report."
+        "instructions": "conch reverse-shell handler. Call list_sessions to find live shells, run_command to execute commands, get_root to escalate autonomously to root, enumerate + analyze_privesc for ranked candidates, and session_report for a Markdown report."
     })
 }
 
@@ -391,7 +414,7 @@ fn opt_str_list(args: &Value, key: &str) -> Result<Option<Vec<String>>, String> 
 // Tool definitions (name, description, JSON input schema)
 // ---------------------------------------------------------------------------------------------
 
-/// The ten MCP tools with descriptions and JSON input schemas.
+/// The MCP tools with descriptions and JSON input schemas.
 pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -455,6 +478,18 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "analyze_privesc",
             "description": "AI-assisted privilege-escalation analysis: uses the cached enumeration for the session (or runs it when missing / refresh=true) and returns ranked escalation candidates with evidence, ready-to-run commands, reasoning, confidence (high/medium/low) and references, plus kernel-version hints and notes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": "Session id, e.g. s1" },
+                    "refresh": { "type": "boolean", "description": "Re-run enumeration instead of using the cached report (default false)" }
+                },
+                "required": ["session"]
+            }
+        }),
+        json!({
+            "name": "get_root",
+            "description": "Autonomous privilege escalation: uses the cached enumeration (or runs it when missing / refresh=true), executes the exploit candidates itself (NOPASSWD sudo, SUID, cap_setuid, writable /etc/passwd, docker group), verifies euid 0 and tries to leave the session as a root shell. Returns the escalation report (root, session_root, winning method, every attempt).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -635,7 +670,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_exposes_ten_well_formed_tools() {
+    async fn tools_list_exposes_eleven_well_formed_tools() {
         let mut s = McpServer::new("127.0.0.1:1");
         let resp = call(&mut s, 2, "tools/list", json!({})).await;
         let tools = resp["result"]["tools"].as_array().unwrap();
@@ -649,6 +684,7 @@ mod tests {
                 "read_output",
                 "enumerate",
                 "analyze_privesc",
+                "get_root",
                 "session_report",
                 "upload_file",
                 "download_file",
@@ -677,6 +713,7 @@ mod tests {
         assert!(req("list_sessions").is_empty());
         assert_eq!(req("run_command"), vec!["session", "command"]);
         assert_eq!(req("analyze_privesc"), vec!["session"]);
+        assert_eq!(req("get_root"), vec!["session"]);
         assert_eq!(
             req("upload_file"),
             vec!["session", "local_path", "remote_path"]
@@ -894,6 +931,6 @@ mod tests {
         assert_eq!(arr.len(), 2);
         assert_eq!(arr[0]["id"], 1);
         assert_eq!(arr[1]["id"], 2);
-        assert_eq!(arr[1]["result"]["tools"].as_array().unwrap().len(), 10);
+        assert_eq!(arr[1]["result"]["tools"].as_array().unwrap().len(), 11);
     }
 }

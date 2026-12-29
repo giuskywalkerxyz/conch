@@ -613,6 +613,7 @@ fn mcp_stdio_end_to_end_against_a_live_handler() {
             "read_output",
             "enumerate",
             "analyze_privesc",
+            "get_root",
             "session_report",
             "upload_file",
             "download_file",

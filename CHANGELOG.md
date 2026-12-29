@@ -4,6 +4,25 @@ All notable changes to conch are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Full-TTY upgrade for every Unix shell.** The connect-time upgrade now prefers `bash`, forces a
+  usable `TERM` (`xterm-256color` instead of `dumb`), tries python3/python → `script` → busybox
+  `script` → `socat`, and falls back to an embedded static PTY helper (`src/pty/`, x86_64 + aarch64)
+  uploaded to `/tmp` for minimal targets with no python/script/socat (e.g. bare Alpine). Sessions that
+  already have a PTY are detected and normalised instead of re-spawned.
+- `conch upgrade <SESSION>` and the control-API `upgrade` op retry the upgrade on demand;
+  `resize` op + automatic terminal-size sync in `conch attach` keep the remote PTY matched to the
+  operator's window.
+- **Autonomous root escalation.** `conch root <SESSION>` enumerates, builds a concrete exploit plan
+  (NOPASSWD sudo, SUID, `cap_setuid` interpreters, writable `/etc/passwd`/sudoers, docker group),
+  executes each candidate, verifies euid 0 from the output and runs the matching rootify command so
+  the interactive session itself becomes a root shell. Reports every attempt (`--json`, `--out`).
+- `conch listen --auto-root` escalates every new Unix session automatically on connect and writes
+  `<log-dir>/<id>-root.json`.
+- MCP tool `get_root` (11 tools total) for autonomous escalation from an AI client.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added

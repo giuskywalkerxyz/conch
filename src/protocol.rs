@@ -64,6 +64,14 @@ pub enum ControlRequest {
     Kill { session: String },
     /// Switch this connection to a raw interactive relay with the session.
     Attach { session: String },
+    /// Force a full-TTY upgrade attempt on a Unix session and report the resulting state.
+    Upgrade { session: String },
+    /// Resize the target PTY of a session (`stty rows R cols C`).
+    Resize {
+        session: String,
+        rows: u16,
+        cols: u16,
+    },
 }
 
 /// One-line response to a [`ControlRequest`].
