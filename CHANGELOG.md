@@ -32,6 +32,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `<log-dir>/<id>-root.json`.
 - MCP tool `get_root` (11 tools total) for autonomous escalation from an AI client.
 
+### Fixed
+- Connect-time probe on interactive shells (`bash -i`, PTY line disciplines) no longer mistakes the
+  echoed probe command for its output marker, so OS/user/host/cwd are filled in reliably.
+- Root-shell normalisation now also zeroes the gid (`setgid(0)`) and falls back to ruby, php and
+  `setpriv --reuid=0 --regid=0` when a SUID recipe leaves an `euid=0`-only shell; `cap_setuid`
+  recipes only call `setuid(0)` (the capability does not grant `setgid`).
+
 ## [0.1.0] - 2026-12-28
 
 ### Added

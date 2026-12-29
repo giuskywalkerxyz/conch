@@ -742,6 +742,69 @@ async fn collect_idle(
     out
 }
 
+/// Does the probe marker already appear as *output* in `buf`?
+///
+/// Interactive shells (bash -i, cmd.exe, PTY line disciplines) echo the probe line long before
+/// the commands in it have run, so an echoed `echo __CONCH_PROBE__; uname ...` line must not
+/// count as the marker: the real marker output is a line that is (or starts / ends with) the
+/// marker itself.
+fn probe_marker_seen(buf: &[u8], marker: &str) -> bool {
+    let text = String::from_utf8_lossy(buf);
+    text.lines().any(|line| {
+        let t = line.trim();
+        if t.is_empty() || t.to_ascii_lowercase().starts_with("echo ") {
+            return false;
+        }
+        t == marker || t.starts_with(marker) || t.ends_with(marker)
+    })
+}
+
+/// Collect a probe response.
+///
+/// * waits up to `max_wait` for the first output;
+/// * once the shell has started answering, keeps waiting for the probe marker (up to three
+///   times `max_wait`) because slow/loaded targets echo the probe line first and only run the
+///   commands afterwards;
+/// * after the marker has been seen, stops `idle` after the last chunk (or after `max_wait * 3`
+///   when the marker never shows up).
+async fn probe_collect(
+    rx: &mut broadcast::Receiver<Vec<u8>>,
+    marker: &str,
+    max_wait: Duration,
+    idle: Duration,
+) -> Vec<u8> {
+    const MAX_COLLECT: usize = 64 * 1024;
+    let mut out = Vec::new();
+    let start = Instant::now();
+    let mut last_data: Option<Instant> = None;
+    loop {
+        let now = Instant::now();
+        let limit = match (probe_marker_seen(&out, marker), last_data) {
+            (true, Some(t)) => t + idle,
+            (_, None) => start + max_wait,
+            (false, Some(_)) => start + max_wait * 3,
+        };
+        let remaining = limit.saturating_duration_since(now);
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio_timeout(remaining, rx.recv()).await {
+            Err(_) => break,
+            Ok(Ok(chunk)) => {
+                out.extend_from_slice(&chunk);
+                last_data = Some(Instant::now());
+                if out.len() >= MAX_COLLECT {
+                    out.truncate(MAX_COLLECT);
+                    break;
+                }
+            }
+            Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(broadcast::error::RecvError::Closed)) => break,
+        }
+    }
+    out
+}
+
 /// Send the probe line and gather whatever comes back (never fails the session).
 async fn probe_raw(session: &Session) -> Option<String> {
     let mut rx = session.subscribe()?;
@@ -749,7 +812,7 @@ async fn probe_raw(session: &Session) -> Option<String> {
         .write_bytes(format!("{PROBE_COMMAND}\n").as_bytes())
         .await
         .ok()?;
-    let raw = collect_idle(&mut rx, PROBE_WAIT, PROBE_IDLE).await;
+    let raw = probe_collect(&mut rx, PROBE_MARKER, PROBE_WAIT, PROBE_IDLE).await;
     Some(String::from_utf8_lossy(&raw).into_owned())
 }
 
@@ -762,7 +825,7 @@ async fn probe_windows_details(session: &Session) -> (String, String, String) {
     if session.write_bytes(line.as_bytes()).await.is_err() {
         return (String::new(), String::new(), String::new());
     }
-    let raw = collect_idle(&mut rx, PROBE_WAIT, PROBE_IDLE).await;
+    let raw = probe_collect(&mut rx, WIN_PROBE_MARKER, PROBE_WAIT, PROBE_IDLE).await;
     parse_windows_probe(&String::from_utf8_lossy(&raw))
 }
 
@@ -1941,6 +2004,35 @@ mod tests {
         let cap = extract_capture(&acc, BEGIN, END);
         assert!(cap.complete);
         assert!(cap.text.ends_with("xxxx"));
+    }
+
+    #[test]
+    fn probe_marker_detection_ignores_the_echoed_probe_line() {
+        // bash -i echoing the probe line must not count as the marker output.
+        assert!(!probe_marker_seen(
+            b"bob@host:/$ echo __CONCH_PROBE__; uname -s 2>/dev/null; whoami\r\n",
+            PROBE_MARKER
+        ));
+        assert!(!probe_marker_seen(
+            b"echo __CONCH_PROBE__; uname -s 2>/dev/null\r\n",
+            PROBE_MARKER
+        ));
+        // The real marker output: plain, prompt-prefixed, or cmd.exe (`; uname ...` tail).
+        assert!(probe_marker_seen(b"__CONCH_PROBE__\r\n", PROBE_MARKER));
+        assert!(probe_marker_seen(b"$ __CONCH_PROBE__\n", PROBE_MARKER));
+        assert!(probe_marker_seen(
+            b"__CONCH_PROBE__; uname -s 2>/dev/null; whoami\r\n",
+            PROBE_MARKER
+        ));
+        // Windows second probe output (trailing space) is detected too.
+        assert!(probe_marker_seen(
+            b"__CONCH_PROBE2__ \r\n",
+            WIN_PROBE_MARKER
+        ));
+        assert!(!probe_marker_seen(
+            b"echo __CONCH_PROBE2__ & whoami & hostname & cd\r\n",
+            WIN_PROBE_MARKER
+        ));
     }
 
     #[test]
